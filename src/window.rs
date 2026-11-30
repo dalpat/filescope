@@ -640,18 +640,28 @@ fn build(app: &adw::Application) {
         state.window.clipboard().connect_changed(move |_| update_chrome(&s));
     }
 
-    // Keep the sidebar's device list live as drives are plugged in, mounted, or
-    // removed. The handlers are owned by the (process-lifetime) monitor singleton.
+    // GIO can finalize its singleton when the last reference is dropped.
+    // Keep the monitor and its sidebar subscriptions for this window.
     {
         let monitor = gio::VolumeMonitor::get();
-        let s = state.clone();
-        monitor.connect_mount_added(move |_, _| places::populate_sidebar(&s));
-        let s = state.clone();
-        monitor.connect_mount_removed(move |_, _| places::populate_sidebar(&s));
-        let s = state.clone();
-        monitor.connect_volume_added(move |_, _| places::populate_sidebar(&s));
-        let s = state.clone();
-        monitor.connect_volume_removed(move |_, _| places::populate_sidebar(&s));
+        let handlers = ["mount-added", "mount-removed", "volume-added", "volume-removed"]
+            .map(|signal| {
+                let state = Rc::downgrade(&state);
+                monitor.connect_local(signal, false, move |_| {
+                    if let Some(state) = state.upgrade() {
+                        places::populate_sidebar(&state);
+                    }
+                    None
+                })
+            });
+        let subscriptions = RefCell::new(Some((monitor, handlers)));
+        window.connect_unrealize(move |_| {
+            if let Some((monitor, handlers)) = subscriptions.take() {
+                for handler in handlers {
+                    monitor.disconnect(handler);
+                }
+            }
+        });
     }
 
     unsafe { app.set_data(STATE_KEY, state.clone()) };

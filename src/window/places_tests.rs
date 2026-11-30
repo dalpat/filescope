@@ -256,6 +256,72 @@ fn activate(app: &App, row: &gtk::ListBoxRow) {
     app.sidebar_list.emit_by_name::<()>("row-activated", &[row]);
 }
 
+fn usb_sidebar_rows(app: &App) -> usize {
+    sidebar_rows(app).iter().filter(|row| row_name(row) == "USB Drive").count()
+}
+
+#[test]
+#[ignore = "requires isolated GTK and temporary XDG directories"]
+fn sidebar_usb_volume_matches_this_pc_after_hotplug() {
+    let monitor = gio::VolumeMonitor::get();
+    let weak_monitor = monitor.downgrade();
+    let (_application, app, tab, root) = fixture();
+    drop(monitor);
+    let monitor = weak_monitor.upgrade().expect("the window must retain its subscribed volume monitor");
+    // The demo inventory already includes the USB drive. Remove its row to model
+    // a sidebar that has not yet caught up with GIO's current inventory.
+    app.sidebar_list.remove(&sidebar_row(&app, "USB Drive"));
+    assert_eq!(usb_sidebar_rows(&app), 0);
+
+    // The subscriber re-queries the inventory, so the signal needs no volume object.
+    monitor.emit_by_name_with_values("volume-added", &[glib::Value::from_type(gio::Volume::static_type())]);
+    assert_eq!(usb_sidebar_rows(&app), 1, "the sidebar must refresh without changing views");
+    show_computer(&app, &tab);
+    assert!(
+        widgets(tab.computer_box.upcast_ref()).iter().any(|widget| {
+            widget.downcast_ref::<gtk::Label>().is_some_and(|label| label.text() == "USB Drive")
+        }),
+        "This PC must show the same USB drive"
+    );
+    app.window.close();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated GTK and temporary XDG directories"]
+fn sidebar_usb_row_tracks_mount_unmount_and_removal() {
+    let monitor = gio::VolumeMonitor::get();
+    let weak_monitor = monitor.downgrade();
+    let (_application, app, tab, root) = fixture();
+    drop(monitor);
+    let monitor = weak_monitor.upgrade().expect("the window must retain its subscribed volume monitor");
+    let mounted = PathBuf::from(std::env::var_os("FILESCOPE_SHOT_DIR").expect("isolated USB fixture"));
+    let volume = glib::Value::from_type(gio::Volume::static_type());
+    let mount = glib::Value::from_type(gio::Mount::static_type());
+    monitor.emit_by_name_with_values("volume-added", std::slice::from_ref(&volume));
+    monitor.emit_by_name_with_values("mount-added", std::slice::from_ref(&mount));
+    assert_eq!(usb_sidebar_rows(&app), 1);
+    let mounted_row = sidebar_row(&app, "USB Drive");
+    activate(&app, &mounted_row);
+    assert_eq!(tab.current_dir().and_then(|file| file.path()), Some(mounted));
+
+    // The demo inventory stays fixed. Check that both removal signals rebuild
+    // the rows from that inventory, including dropping a stale device row.
+    monitor.emit_by_name_with_values("mount-removed", &[mount]);
+    assert_ne!(sidebar_row(&app, "USB Drive"), mounted_row);
+    let stale_row = place_row("drive-removable-media-symbolic", "Removed USB", None, false);
+    app.sidebar_list.append(&stale_row);
+    monitor.emit_by_name_with_values("volume-removed", &[volume.clone()]);
+    assert!(stale_row.parent().is_none());
+    assert_eq!(usb_sidebar_rows(&app), 1);
+
+    app.sidebar_list.remove(&sidebar_row(&app, "USB Drive"));
+    app.window.close();
+    monitor.emit_by_name_with_values("volume-added", &[volume]);
+    assert_eq!(usb_sidebar_rows(&app), 0, "closing must disconnect the old sidebar");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 #[ignore = "requires isolated GTK and temporary XDG directories"]
 fn sidebar_this_pc_has_separate_middle_group() {

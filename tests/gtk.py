@@ -143,6 +143,11 @@ def session(name):
                    GTK_USE_PORTAL="0", SHELL="/bin/sh", TMPDIR=str(root),
                    FILESCOPE_TEST_INDEX="1", FILESCOPE_PRIVATE_PORTAL_TEST="1")
         fixtures(root, name)
+        if name.startswith("window::places::tests::sidebar_usb_"):
+            drive = root / "usb-drive"
+            drive.mkdir()
+            env.update(FILESCOPE_DEMO="1", FILESCOPE_SHOT_DIR=str(drive),
+                       GIO_USE_VOLUME_MONITOR="unix")
         if (root / "search-bin").is_dir():
             env["PATH"] = str(root / "search-bin") + os.pathsep + env.get("PATH", "")
             env["FILESCOPE_TEST_SEARCH_FALLBACK"] = "1"
