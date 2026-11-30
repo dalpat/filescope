@@ -1338,11 +1338,16 @@ fn save_settings(app: &App) {
 }
 
 fn update_preview(tab: &Tab) {
+    let view = tab.view_stack.visible_child_name();
+    if view.as_deref() == Some("computer") {
+        tab.preview_pane.set_system_information();
+        return;
+    }
     let model = visible_selection(tab);
     let selection = model.selection();
     let target = if selection.size() == 1
         && matches!(location_access(tab), LocationAccess::Local)
-        && !matches!(tab.view_stack.visible_child_name().as_deref(), Some("computer" | "trash"))
+        && view.as_deref() != Some("trash")
     {
         tab.current_dir().and_then(|dir| {
             let info = model.item(selection.minimum()).and_downcast::<gio::FileInfo>()?;

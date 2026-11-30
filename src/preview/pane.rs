@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+mod system_info;
+
 const TEXT_LIMIT: usize = 64 * 1024;
 const WIDTH: i32 = 300;
 const MIN_WIDTH: i32 = 180;
@@ -72,6 +74,22 @@ enum PreviewKind {
     Image,
     Text,
     Card,
+    System,
+}
+
+#[derive(Clone, PartialEq)]
+enum Target {
+    File(gio::File, gio::FileInfo),
+    System,
+}
+
+impl Target {
+    fn kind(&self) -> PreviewKind {
+        match self {
+            Self::File(_, info) => preview_kind(1, Some(info)),
+            Self::System => PreviewKind::System,
+        }
+    }
 }
 
 fn preview_kind(count: u64, info: Option<&gio::FileInfo>) -> PreviewKind {
@@ -277,7 +295,7 @@ pub(crate) struct Pane {
     resize_timer: RefCell<Option<glib::SourceId>>,
     title: gtk::Label,
     body: gtk::ScrolledWindow,
-    target: RefCell<Option<(gio::File, gio::FileInfo)>>,
+    target: RefCell<Option<Target>>,
     state: RefCell<RequestState>,
     running: Cell<bool>,
     cancel: RefCell<Option<Arc<AtomicBool>>>,
@@ -451,8 +469,7 @@ impl Pane {
     }
 
     fn resize_image(self: &Rc<Self>) {
-        if preview_kind(1, self.target.borrow().as_ref().map(|(_, info)| info))
-            != PreviewKind::Image
+        if self.target.borrow().as_ref().map(Target::kind) != Some(PreviewKind::Image)
             || !self.widget.is_mapped()
         {
             return;
@@ -515,15 +532,23 @@ impl Pane {
     }
 
     pub(crate) fn set_target(self: &Rc<Self>, target: Option<(gio::File, gio::FileInfo)>) {
+        self.select_target(target.map(|(file, info)| Target::File(file, info)));
+    }
+
+    pub(crate) fn set_system_information(self: &Rc<Self>) {
+        self.select_target(Some(Target::System));
+    }
+
+    fn select_target(self: &Rc<Self>, target: Option<Target>) {
         if *self.target.borrow() == target {
             return;
         }
-        let file_changed = match (self.target.borrow().as_ref(), target.as_ref()) {
-            (Some((previous, _)), Some((next, _))) => !previous.equal(next),
+        let target_changed = match (self.target.borrow().as_ref(), target.as_ref()) {
+            (Some(Target::File(previous, _)), Some(Target::File(next, _))) => !previous.equal(next),
             _ => true,
         };
         *self.target.borrow_mut() = target;
-        if file_changed {
+        if target_changed {
             self.body.hadjustment().set_value(0.0);
             self.body.vadjustment().set_value(0.0);
         }
@@ -538,7 +563,7 @@ impl Pane {
         if let Some(cancel) = self.cancel.borrow_mut().take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        let kind = preview_kind(1, self.target.borrow().as_ref().map(|(_, info)| info));
+        let kind = self.target.borrow().as_ref().map_or(PreviewKind::Empty, Target::kind);
         let visible = self.widget.is_visible() && self.widget.is_mapped();
         self.state.borrow_mut().begin(visible, kind);
         if self.state.borrow().phase == Phase::Loading {
@@ -556,17 +581,38 @@ impl Pane {
         {
             return;
         }
-        let Some((file, info)) = self.target.borrow().clone() else {
+        let Some(target) = self.target.borrow().clone() else {
             return;
         };
         let generation = self.state.borrow().generation;
-        let kind = preview_kind(1, Some(&info));
+        let kind = target.kind();
         let pixels = self.image_pixels.get();
+        let display = gtk::prelude::WidgetExt::display(&self.widget);
+        let wayland_socket = (kind == PreviewKind::System && display.is::<gdk_wayland::WaylandDisplay>())
+            .then(|| glib::user_runtime_dir().join(display.name().as_str()));
         let cancel = Arc::new(AtomicBool::new(false));
         *self.cancel.borrow_mut() = Some(cancel.clone());
         self.running.set(true);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            let Target::File(file, info) = target else {
+                let rows = gio::spawn_blocking(move || system_info::read(wayland_socket.as_deref()))
+                    .await.ok();
+                if let Some(pane) = weak.upgrade() {
+                    pane.finish_pending(generation, rows.is_some(), |pane| {
+                        if let Some(rows) = rows {
+                            pane.begin_details("System Information");
+                            pane.wrap.set_visible(false);
+                            let content = detail_content();
+                            append_detail_rows(&content, rows);
+                            pane.body.set_child(Some(&content));
+                        } else {
+                            pane.message("System information unavailable");
+                        }
+                    });
+                }
+                return;
+            };
             let loaded = if let Some(path) = file.path() {
                 if kind == PreviewKind::Image {
                     image_at_width(path, pixels, cancel.clone())
@@ -615,13 +661,19 @@ impl Pane {
                     None
                 };
             let Some(pane) = weak.upgrade() else { return };
-            pane.running.set(false);
-            let accepted = pane.state.borrow_mut().finish(generation, loaded.is_some());
-            if accepted {
+            pane.finish_pending(generation, loaded.is_some(), |pane| {
                 pane.show(&file, full.as_ref().unwrap_or(&info), loaded);
-            }
-            pane.start_pending();
+            });
         });
+    }
+
+    fn finish_pending(self: &Rc<Self>, generation: u64, success: bool, show: impl FnOnce(&Self)) {
+        self.running.set(false);
+        let accepted = self.state.borrow_mut().finish(generation, success);
+        if accepted {
+            show(self);
+        }
+        self.start_pending();
     }
 
     fn message(&self, text: &str) {
@@ -638,17 +690,16 @@ impl Pane {
         self.body.set_child(Some(&label));
     }
 
-    fn show(&self, file: &gio::File, info: &gio::FileInfo, loaded: Option<Loaded>) {
-        self.wrap
-            .set_visible(matches!(loaded, Some(Loaded::Text(_))));
+    fn begin_details(&self, title: &str) {
         self.body.set_hscrollbar_policy(gtk::PolicyType::Never);
-        self.title.set_text(&info.display_name());
-        self.title.set_tooltip_text(Some(&info.display_name()));
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        content.set_margin_top(12);
-        content.set_margin_bottom(12);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
+        self.title.set_text(title);
+        self.title.set_tooltip_text(Some(title));
+    }
+
+    fn show(&self, file: &gio::File, info: &gio::FileInfo, loaded: Option<Loaded>) {
+        self.wrap.set_visible(matches!(loaded, Some(Loaded::Text(_))));
+        self.begin_details(&info.display_name());
+        let content = detail_content();
         let child_count = match &loaded {
             Some(Loaded::Folder(count)) => Some(*count),
             _ => None,
@@ -703,24 +754,37 @@ impl Pane {
                 ),
             );
         }
-        for (label, value) in rows {
-            let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
-            let caption = gtk::Label::builder().label(label).xalign(0.0).build();
-            caption.add_css_class("dim-label");
-            caption.add_css_class("caption");
-            let value = gtk::Label::builder()
-                .label(value)
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .max_width_chars(28)
-                .selectable(true)
-                .build();
-            row.append(&caption);
-            row.append(&value);
-            content.append(&row);
-        }
+        append_detail_rows(&content, rows);
         self.body.set_child(Some(&content));
+    }
+}
+
+fn detail_content() -> gtk::Box {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content
+}
+
+fn append_detail_rows(content: &gtk::Box, rows: impl IntoIterator<Item = (&'static str, String)>) {
+    for (label, value) in rows {
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let caption = gtk::Label::builder().label(label).xalign(0.0).build();
+        caption.add_css_class("dim-label");
+        caption.add_css_class("caption");
+        let value = gtk::Label::builder()
+            .label(value)
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(28)
+            .selectable(true)
+            .build();
+        row.append(&caption);
+        row.append(&value);
+        content.append(&row);
     }
 }
 

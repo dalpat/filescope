@@ -124,6 +124,85 @@ fn cleanup(app: &App, root: PathBuf) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn has_preview_label(tab: &Tab, text: &str) -> bool {
+    widgets(tab.preview_pane.widget.upcast_ref())
+        .iter()
+        .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
+        .any(|label| label.text() == text)
+}
+
+fn preview_detail(tab: &Tab, caption: &str) -> Option<glib::GString> {
+    let label = widgets(tab.preview_pane.widget.upcast_ref())
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+        .find(|label| label.text() == caption)?;
+    Some(label.next_sibling()?.downcast::<gtk::Label>().ok()?.text())
+}
+
+#[test]
+#[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+fn this_pc_preview_shows_system_information() {
+    let (_application, app, tab, root) = fixture();
+    glib::MainContext::default().block_on(async {
+        tab.preview_pane.set_visible(false);
+        places::show_computer(&app, &tab);
+        assert!(!has_preview_label(&tab, "System Information"));
+        tab.preview_pane.set_visible(true);
+        for _ in 0..10 {
+            if has_preview_label(&tab, "System Information") {
+                break;
+            }
+            settle().await;
+        }
+        for label in [
+            "System Information",
+            "Operating system",
+            "Kernel",
+            "Architecture",
+            "Memory",
+            "Root filesystem (/)",
+            "Desktop",
+            "Session",
+            "Window manager / compositor",
+        ] {
+            assert!(has_preview_label(&tab, label), "missing {label}");
+        }
+        assert!(preview_detail(&tab, "Memory").unwrap().ends_with(" total"));
+        assert!(preview_detail(&tab, "Root filesystem (/)").unwrap().contains(" free of "));
+        let compositor = preview_detail(&tab, "Window manager / compositor").unwrap();
+        if let Ok(expected) = std::env::var("FILESCOPE_TEST_COMPOSITOR") {
+            assert_eq!(compositor, expected);
+        } else if std::env::var("GDK_BACKEND").as_deref() == Ok("broadway") {
+            assert_eq!(compositor, "Unavailable");
+        }
+        tab.preview_pane.set_visible(false);
+        assert!(!has_preview_label(&tab, "System Information"));
+    });
+    cleanup(&app, root);
+}
+
+#[test]
+#[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+fn this_pc_preview_does_not_replace_newer_file_preview() {
+    let (_application, app, tab, root) = fixture();
+    glib::MainContext::default().block_on(async {
+        settle().await;
+        places::show_computer(&app, &tab);
+        // Leave before the main loop can deliver the worker's result.
+        assert!(has_preview_label(&tab, "Loading…"));
+        navigation::navigate(&app, &tab, gio::File::for_path(&root));
+        target(&tab, &root.join("log.txt")).await;
+        settle().await;
+        assert!(has_preview_label(&tab, "log.txt"));
+        let buffer = text_view(&tab).buffer();
+        assert!(buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+            .starts_with("long original line "));
+        assert!(!has_preview_label(&tab, "System Information"));
+    });
+    cleanup(&app, root);
+}
+
 #[test]
 #[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
 fn preview_divider_resizes_without_locking_window() {
