@@ -10,6 +10,10 @@ use gtk::{gdk, gio, glib};
 
 use crate::{fileops, format, ops};
 
+#[cfg(test)]
+#[path = "properties_shortcut_tests.rs"]
+mod properties_shortcut_tests;
+
 /// Name size follows the icon, the way a folder zoom does in Explorer.
 fn name_font(icon_px: i32) -> gtk::pango::AttrList {
     let divisor = if icon_px < super::ZOOM_MIN { 2.0 } else { 6.0 };
@@ -147,8 +151,7 @@ fn position_at(view: &impl IsA<gtk::Widget>, x: f64, y: f64) -> Option<u32> {
 
 // --- Drag & drop ------------------------------------------------------------
 
-/// Keys that act on the file view: Space previews, Backspace goes up, Delete
-/// trashes (Shift+Delete deletes).
+/// File view keys include preview, parent folder, deletion, and Properties.
 ///
 /// These are deliberately **not** window accelerators. GTK dispatches accelerators
 /// before the focused widget, so binding bare keys globally would steal them from
@@ -183,6 +186,12 @@ pub(super) fn attach_view_keys(app: &Rc<super::App>, view: &impl IsA<gtk::Widget
                     super::commands::trash_selected(&app);
                 }
             }
+            gdk::Key::i | gdk::Key::I | gdk::Key::Return | gdk::Key::KP_Enter => {
+                let Some(action) = app.window.lookup_action("properties").filter(|action| action.is_enabled()) else {
+                    return glib::Propagation::Proceed;
+                };
+                action.activate(None);
+            }
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -211,9 +220,14 @@ fn claims_view_key(keyval: gdk::Key, state: gdk::ModifierType, typing: bool) -> 
     if typing {
         return false;
     }
+    use gdk::ModifierType as Modifiers;
+    let modifiers = state & (Modifiers::CONTROL_MASK | Modifiers::ALT_MASK | Modifiers::SHIFT_MASK
+        | Modifiers::SUPER_MASK | Modifiers::META_MASK | Modifiers::HYPER_MASK);
     match keyval {
         gdk::Key::space | gdk::Key::KP_Space => !selection_modified(state),
         gdk::Key::BackSpace | gdk::Key::Delete | gdk::Key::KP_Delete => true,
+        gdk::Key::i | gdk::Key::I => modifiers == Modifiers::CONTROL_MASK,
+        gdk::Key::Return | gdk::Key::KP_Enter => modifiers == Modifiers::ALT_MASK,
         _ => false,
     }
 }
