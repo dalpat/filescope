@@ -12,7 +12,10 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 mod markup;
+mod syntax;
 mod system_info;
+#[cfg(test)]
+mod syntax_tests;
 
 const TEXT_LIMIT: usize = 64 * 1024;
 const WIDTH: i32 = 300;
@@ -774,14 +777,14 @@ impl Pane {
                 content.append(&picture);
             }
             Some(Loaded::Markup(blocks)) => {
-                let view = text_view(false);
+                let view = text_view(gtk::TextView::new(), false);
                 view.set_wrap_mode(gtk::WrapMode::WordChar);
                 markup::fill(&view.buffer(), blocks);
                 self.body.set_child(Some(&view));
                 return;
             }
             Some(Loaded::Text(text)) => {
-                let view = text_view(true);
+                let view = text_view(syntax::view_for(file).unwrap_or_default(), true);
                 view.buffer().set_text(&text);
                 // Direct scrolling keeps long lines from sizing the whole pane.
                 self.body.set_hscrollbar_policy(gtk::PolicyType::Automatic);
@@ -818,16 +821,15 @@ impl Pane {
     }
 }
 
-fn text_view(monospace: bool) -> gtk::TextView {
-    gtk::TextView::builder()
-        .editable(false)
-        .cursor_visible(false)
-        .monospace(monospace)
-        .left_margin(12)
-        .right_margin(12)
-        .top_margin(12)
-        .bottom_margin(12)
-        .build()
+fn text_view(view: gtk::TextView, monospace: bool) -> gtk::TextView {
+    view.set_editable(false);
+    view.set_cursor_visible(false);
+    view.set_monospace(monospace);
+    view.set_left_margin(12);
+    view.set_right_margin(12);
+    view.set_top_margin(12);
+    view.set_bottom_margin(12);
+    view
 }
 
 fn detail_content() -> gtk::Box {

@@ -9,12 +9,15 @@ Built with **Rust + GTK4 + libadwaita**.
 
 ![status](https://img.shields.io/badge/status-alpha-orange)
 
-**0.8.1** fixes overlapping cards in This PC. See the
+**0.9.0** adds safer closing, terminal clipboard actions, richer previews, and
+browsing fixes. See the [changelog](CHANGELOG.md).
+
+**0.8.1** fixed overlapping cards in This PC. See the
 [release notes](https://github.com/dalpat/filescope/releases/tag/v0.8.1).
-It keeps the x86_64 tarball channel. Native packages and Flatpak are planned for 0.10.0.
+Filescope keeps the x86_64 tarball channel. Native packages and Flatpak are planned for 0.10.0.
 An application build alone does not establish installed-tarball acceptance.
 
-Version 0.8.1 supports **Wayland desktops only**. X11 is outside this release's
+Filescope supports **Wayland desktops only**. X11 is outside this release's
 support scope. Manual desktop and tarball install/upgrade acceptance are deferred.
 A terminal-link integration test fails for a quoted path containing spaces and
 Japanese characters; the cause is not confirmed. This is an accepted known issue

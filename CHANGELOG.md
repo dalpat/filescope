@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.9.0] - 2026-11-30
+
+### Added
+
+- Terminal selection Copy and Paste through the menu and Ctrl+Shift+C / Ctrl+Shift+V.
+- Confirmation before closing with active terminal commands or file operations. Ctrl+W
+  closes the last tab's window, and Ctrl+Q closes the window. The focused terminal
+  retains its shell shortcuts.
+- System Information in the This PC preview, including OS, RAM, root storage, and
+  compositor details when available.
+- YAML, TOML, INI, CONF, and CFG text previews. Markdown and HTML show passive
+  headings, paragraphs, lists, and code. Code previews use GtkSourceView 5 for
+  syntax highlighting when that runtime is installed and fall back to plain text.
+- A folder context menu on empty views, Ctrl+I and Alt+Enter for selection
+  Properties, and a repository link in About Filescope.
+
+### Changed
+
+- Grid names wrap to three lines and preserve the ending when truncated.
+
+### Fixed
+
+- The sidebar retains its device subscriptions so USB volume events refresh it.
+
+Native packages and Flatpak remain planned for 0.10.0.
+
 ## [0.8.1] - 2026-11-18
 
 ### Fixed
