@@ -574,35 +574,71 @@ fn text_at(term: &vte::Terminal, x: f64, y: f64) -> Option<String> {
         .or_else(|| term.check_match_at(x, y).0.map(|s| clean_detected(&s)))
 }
 
-fn popup(term: &vte::Terminal, hit: Hit, open: &Open, x: f64, y: f64) {
+fn activate_target(open: &Open, target: Result<Target, String>) {
+    if let Some(open) = open.borrow().as_ref() {
+        open(target);
+    }
+}
+
+fn copy_selection(term: &vte::Terminal) {
+    if term.has_selection() {
+        term.copy_clipboard_format(vte::Format::Text);
+    }
+}
+
+fn popup(term: &vte::Terminal, hit: Option<Hit>, open: &Open, x: f64, y: f64) {
     let actions = gio::SimpleActionGroup::new();
-    let open_action = gio::SimpleAction::new("open", None);
-    let copy_action = gio::SimpleAction::new("copy", None);
-    let handler = open.clone();
-    open_action.connect_activate(move |_, _| {
-        if let Some(open) = handler.borrow().as_ref() {
-            open(hit.target.clone());
-        }
-    });
-    let weak = term.downgrade();
-    copy_action.set_enabled(hit.copy.is_some());
-    copy_action.connect_activate(move |_, _| {
-        if let (Some(term), Some(text)) = (weak.upgrade(), hit.copy.as_ref()) {
-            term.clipboard().set_text(text);
-        }
-    });
-    actions.add_action(&open_action);
-    actions.add_action(&copy_action);
-    term.insert_action_group("term-target", Some(&actions));
     let menu = gio::Menu::new();
-    menu.append(
-        Some(if hit.web { "Open Link" } else { "Open Path" }),
-        Some("term-target.open"),
-    );
-    menu.append(
-        Some(if hit.web { "Copy Link" } else { "Copy Path" }),
-        Some("term-target.copy"),
-    );
+    if let Some(hit) = hit {
+        let open_action = gio::SimpleAction::new("open", None);
+        let copy_action = gio::SimpleAction::new("copy", None);
+        let handler = open.clone();
+        open_action.connect_activate(move |_, _| activate_target(&handler, hit.target.clone()));
+        let weak = term.downgrade();
+        copy_action.set_enabled(hit.copy.is_some());
+        copy_action.connect_activate(move |_, _| {
+            if let (Some(term), Some(text)) = (weak.upgrade(), hit.copy.as_ref()) {
+                term.clipboard().set_text(text);
+            }
+        });
+        actions.add_action(&open_action);
+        actions.add_action(&copy_action);
+
+        let target = gio::Menu::new();
+        target.append(
+            Some(if hit.web { "Open Link" } else { "Open Path" }),
+            Some("term-target.open"),
+        );
+        target.append(
+            Some(if hit.web { "Copy Link" } else { "Copy Path" }),
+            Some("term-target.copy"),
+        );
+        menu.append_section(None, &target);
+    }
+
+    let copy = gio::SimpleAction::new("copy-selection", None);
+    copy.set_enabled(term.has_selection());
+    let weak = term.downgrade();
+    copy.connect_activate(move |_, _| {
+        if let Some(term) = weak.upgrade() {
+            copy_selection(&term);
+        }
+    });
+    let paste = gio::SimpleAction::new("paste", None);
+    let weak = term.downgrade();
+    paste.connect_activate(move |_, _| {
+        if let Some(term) = weak.upgrade() {
+            term.paste_clipboard();
+        }
+    });
+    actions.add_action(&copy);
+    actions.add_action(&paste);
+    term.insert_action_group("term-target", Some(&actions));
+
+    let clipboard = gio::Menu::new();
+    clipboard.append(Some("Copy"), Some("term-target.copy-selection"));
+    clipboard.append(Some("Paste"), Some("term-target.paste"));
+    menu.append_section(None, &clipboard);
     super::super::view::popup_context_menu(term.upcast_ref(), &menu, x, y);
 }
 
@@ -613,6 +649,26 @@ pub(super) fn install(term: &vte::Terminal, session: &Rc<super::Session>, open: 
             popover.unparent();
         }
     });
+
+    let keys = gtk::EventControllerKey::new();
+    keys.set_name(Some("terminal-clipboard"));
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|controller, key, _, state| {
+        let clipboard_modifiers = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+        if state & gtk::accelerator_get_default_mod_mask() != clipboard_modifiers {
+            return glib::Propagation::Proceed;
+        }
+        let Some(term) = controller.widget().and_downcast::<vte::Terminal>() else {
+            return glib::Propagation::Proceed;
+        };
+        match key.to_lower() {
+            gdk::Key::c => copy_selection(&term),
+            gdk::Key::v => term.paste_clipboard(),
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    });
+    term.add_controller(keys);
 
     let click = gtk::GestureClick::new();
     click.set_button(0);
@@ -631,14 +687,15 @@ pub(super) fn install(term: &vte::Terminal, session: &Rc<super::Session>, open: 
             gesture.set_state(gtk::EventSequenceState::Denied);
             return;
         }
-        let Some(hit) = hit_at(&term, &clicked_session, x, y) else {
+        let hit = hit_at(&term, &clicked_session, x, y);
+        if activate && hit.is_none() {
             gesture.set_state(gtk::EventSequenceState::Denied);
             return;
-        };
+        }
         gesture.set_state(gtk::EventSequenceState::Claimed);
         if activate {
-            if let Some(open) = handler.borrow().as_ref() {
-                open(hit.target);
+            if let Some(hit) = hit {
+                activate_target(&handler, hit.target);
             }
         } else {
             popup(&term, hit, &handler, x, y);
@@ -709,6 +766,145 @@ mod gtk_tests {
             term.row_count(),
             term.check_match_at(5.0, 5.0)
         );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated graphical session with SHELL=/bin/sh and temporary XDG directories"]
+    fn terminal_clipboard_actions_copy_selection_and_paste_text() {
+        use super::super::Pane;
+
+        gtk::init().unwrap();
+        let root = std::env::temp_dir().join(format!("filescope-terminal-clipboard-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let context = glib::MainContext::default();
+        context.with_thread_default(|| context.block_on(async {
+            let pane = Pane::new();
+            let window = gtk::Window::builder().default_width(1100).default_height(420).child(&pane.widget()).build();
+            window.present();
+            pane.toggle(Some(&root));
+            let session = pane.session.borrow().clone().unwrap();
+            wait_for(|| directory(&session).is_ok()).await;
+            let term = &session.terminal;
+            let uri = "https://127.0.0.1/clipboard-fixture";
+            let (x, y) = feed_target(term, &format!("{uri}\r\n"), uri).await;
+            let hit = hit_at(term, &Rc::downgrade(&session), x, y).unwrap();
+
+            term.select_all();
+            popup(term, Some(hit), &pane.open, x, y);
+            term.activate_action("term-target.copy-selection", None).unwrap();
+            let copied = term.clipboard().read_text_future().await.unwrap().unwrap();
+            assert!(copied.contains(uri), "Copy must write the selected text to the clipboard");
+
+            term.unselect_all();
+            popup(term, None, &pane.open, x, y);
+            term.clipboard().set_text("printf menu > menu-paste\n");
+            term.activate_action("term-target.paste", None).unwrap();
+            wait_for(|| std::fs::read_to_string(root.join("menu-paste")).is_ok_and(|text| text == "menu")).await;
+            unsafe { term.data::<gtk::PopoverMenu>("fs-context-menu").unwrap().as_ref().popdown(); }
+
+            let controllers = term.observe_controllers();
+            let keys = (0..controllers.n_items())
+                .filter_map(|i| controllers.item(i).and_downcast::<gtk::EventControllerKey>())
+                .find(|controller| controller.name().as_deref() == Some("terminal-clipboard"))
+                .unwrap();
+            let keypress = |key: gdk::Key, state: gdk::ModifierType| {
+                keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &state])
+            };
+            let control = gdk::ModifierType::CONTROL_MASK;
+            let clipboard_keys = control | gdk::ModifierType::SHIFT_MASK;
+
+            term.clipboard().set_text("keep clipboard");
+            assert!(keypress(gdk::Key::C, clipboard_keys));
+            assert_eq!(term.clipboard().read_text_future().await.unwrap().as_deref(), Some("keep clipboard"));
+            feed_target(term, &format!("{uri}\r\n"), uri).await;
+            term.select_all();
+            assert!(keypress(gdk::Key::C, clipboard_keys));
+            assert!(term.clipboard().read_text_future().await.unwrap().unwrap().contains(uri));
+            term.unselect_all();
+
+            term.clipboard().set_text("printf keyboard > keyboard-paste\n");
+            assert!(keypress(gdk::Key::V, clipboard_keys));
+            wait_for(|| std::fs::read_to_string(root.join("keyboard-paste")).is_ok_and(|text| text == "keyboard")).await;
+
+            term.feed_child(b"sleep 10\n");
+            let pid = session.pid.get().unwrap().0;
+            let pty = term.pty().unwrap();
+            wait_for(|| unsafe { libc::tcgetpgrp(pty.fd().as_raw_fd()) } != pid).await;
+            assert!(!keypress(gdk::Key::c, control), "Ctrl+C must reach the terminal");
+            term.feed_child(b"\x03");
+            wait_for(|| unsafe { libc::tcgetpgrp(pty.fd().as_raw_fd()) } == pid).await;
+
+            pane.shutdown();
+            window.close();
+        })).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires isolated GTK and temporary XDG directories for a disposable URI handler"]
+    fn terminal_web_link_launches_default_handler() {
+        use crate::window::{self as window, navigation};
+        use std::io::Write;
+
+        let root = std::env::temp_dir();
+        for directory in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+            assert!(PathBuf::from(std::env::var_os(directory).unwrap()).starts_with(&root));
+        }
+        adw::init().unwrap();
+        let config = glib::user_config_dir().join("filescope");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings"), "automatic_updates=false\n").unwrap();
+        let applications = glib::user_data_dir().join("applications");
+        std::fs::create_dir_all(&applications).unwrap();
+        let handler = root.join("capture-uri");
+        let received = root.join("received-uris");
+        let mut script = std::fs::File::create(&handler).unwrap();
+        writeln!(script, "printf '%s\\n' \"$1\" >> \"$TMPDIR/received-uris\"").unwrap();
+        drop(script);
+        let desktop = applications.join("filescope-test-uri.desktop");
+        std::fs::write(&desktop, format!(
+            "[Desktop Entry]\nType=Application\nName=Filescope test URI handler\nExec=/bin/sh \"{}\" %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+            handler.display(),
+        )).unwrap();
+        let handler = gio::DesktopAppInfo::from_filename(&desktop).unwrap();
+        for scheme in ["http", "https"] {
+            handler.set_as_default_for_type(&format!("x-scheme-handler/{scheme}")).unwrap();
+            assert_eq!(gio::AppInfo::default_for_uri_scheme(scheme).unwrap().id().as_deref(), handler.id().as_deref());
+        }
+
+        let application = adw::Application::builder().application_id("dev.filescope.TerminalWebTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        application.register(gio::Cancellable::NONE).unwrap();
+        let context = glib::MainContext::default();
+        context.with_thread_default(|| context.block_on(async {
+            window::open_files(&application, &[gio::File::for_path(&root)]);
+            let app = window::app_state(&application).unwrap();
+            let tab = navigation::active_tab(&app);
+            tab.terminal.toggle(Some(&root));
+            let session = tab.terminal.session.borrow().clone().unwrap();
+            wait_for(|| directory(&session).is_ok()).await;
+            let term = &session.terminal;
+            let plain = "http://127.0.0.1/plain";
+            let (x, y) = feed_target(term, &format!("{plain}\r\n"), plain).await;
+            let hit = hit_at(term, &Rc::downgrade(&session), x, y).unwrap();
+            popup(term, Some(hit), &tab.terminal.open, x, y);
+            term.activate_action("term-target.copy", None).unwrap();
+            assert_eq!(term.clipboard().read_text_future().await.unwrap().as_deref(), Some(plain));
+            term.activate_action("term-target.open", None).unwrap();
+            unsafe { term.data::<gtk::PopoverMenu>("fs-context-menu").unwrap().as_ref().popdown(); }
+            wait_for(|| std::fs::read_to_string(&received).is_ok_and(|capture| capture == format!("{plain}\n"))).await;
+
+            let linked = "https://127.0.0.1/osc8!";
+            let (x, y) = feed_target(term, &format!("\x1b]8;;{linked}\x1b\\hidden label\x1b]8;;\x1b\\\r\n"), linked).await;
+            let hit = hit_at(term, &Rc::downgrade(&session), x, y).unwrap();
+            assert!(should_open(gdk::BUTTON_PRIMARY, 1, gdk::ModifierType::CONTROL_MASK));
+            activate_target(&tab.terminal.open, hit.target);
+            wait_for(|| std::fs::read_to_string(&received).is_ok_and(|capture| {
+                capture == format!("{plain}\n{linked}\n")
+            })).await;
+            tab.terminal.shutdown();
+            app.window.close();
+        })).unwrap();
     }
 
     #[test]
@@ -1035,7 +1231,7 @@ mod gtk_tests {
             let hit = hit_at(&term, &Rc::downgrade(&session), x, y).unwrap();
             assert_eq!(hit.target, Ok(Target::Path(path.clone())));
             assert_eq!(hit.tooltip, path.to_str().unwrap());
-            popup(&term, hit, &pane.open, x, y);
+            popup(&term, Some(hit), &pane.open, x, y);
             term.activate_action("term-target.copy", None).unwrap();
             assert_eq!(term.clipboard().read_text_future().await.unwrap().as_deref(), path.to_str());
             term.activate_action("term-target.open", None).unwrap();
@@ -1056,7 +1252,7 @@ mod gtk_tests {
             assert!(directory(&session).is_err(), "a reported remote host must never use the local shell cwd");
             let hit = hit_at(&term, &Rc::downgrade(&session), x, y).unwrap();
             assert_eq!(hit.target, Ok(Target::Web(uri.into())), "an explicit URI must retain its punctuation and work without a local cwd");
-            popup(&term, hit, &pane.open, x, y);
+            popup(&term, Some(hit), &pane.open, x, y);
             term.activate_action("term-target.open", None).unwrap();
             // Direct action activation bypasses the menu item's usual popdown.
             unsafe { term.data::<gtk::PopoverMenu>("fs-context-menu").unwrap().as_ref().popdown(); }
