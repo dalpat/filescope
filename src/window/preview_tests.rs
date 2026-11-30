@@ -139,6 +139,101 @@ fn preview_detail(tab: &Tab, caption: &str) -> Option<glib::GString> {
     Some(label.next_sibling()?.downcast::<gtk::Label>().ok()?.text())
 }
 
+fn set_preview_file(tab: &Tab, root: &std::path::Path, name: &str, content_type: &str) {
+    let info = gio::FileInfo::new();
+    info.set_file_type(gio::FileType::Regular);
+    info.set_name(name);
+    info.set_display_name(name);
+    info.set_content_type(content_type);
+    info.set_icon(&gio::ThemedIcon::new("text-x-generic"));
+    tab.preview_pane
+        .set_target(Some((gio::File::for_path(root.join(name)), info)));
+}
+
+async fn wait_for_preview_title(tab: &Tab, name: &str) {
+    for _ in 0..100 {
+        if has_preview_label(tab, name) {
+            return;
+        }
+        glib::timeout_future(Duration::from_millis(20)).await;
+    }
+    panic!("preview did not show {name}");
+}
+
+#[test]
+#[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+fn preview_text_formats_accept_yaml_and_toml_with_generic_type() {
+    let (_application, app, tab, root) = fixture();
+    let files = [
+        ("settings.yml", "name: Filescope\n"),
+        ("settings.YAML", "name: café\n"),
+        ("settings.toml", "enabled = true\n"),
+        ("settings.ini", "[section]\nkey=value\n"),
+        ("settings.conf", "key=value\n"),
+        ("settings.cfg", "key=value\n"),
+    ];
+    let fixtures = root.join("fixtures");
+    std::fs::create_dir(&fixtures).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(fixtures.join(name), bytes).unwrap();
+    }
+    glib::MainContext::default().block_on(async {
+        target(&tab, &root.join("log.txt")).await;
+        for (name, bytes) in files {
+            set_preview_file(&tab, &fixtures, name, "application/octet-stream");
+            wait_for_preview_title(&tab, name).await;
+            assert_eq!(
+                widgets(tab.preview_pane.widget.upcast_ref())
+                    .into_iter()
+                    .find_map(|w| w.downcast::<gtk::TextView>().ok())
+                    .map(|view| {
+                        let buffer = view.buffer();
+                        buffer.text(&buffer.start_iter(), &buffer.end_iter(), true)
+                    })
+                    .as_deref(),
+                Some(bytes),
+                "{name} should show its contents despite the generic type",
+            );
+        }
+    });
+    cleanup(&app, root);
+}
+
+#[test]
+#[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+fn preview_text_format_fallback_rejects_binary_and_stale_content() {
+    let (_application, app, tab, root) = fixture();
+    let fixtures = root.join("fixtures");
+    std::fs::create_dir(&fixtures).unwrap();
+    std::fs::write(fixtures.join("binary.toml"), b"binary\x01data").unwrap();
+    std::fs::write(fixtures.join("obsolete.yml"), "stale preview").unwrap();
+    let fifo =
+        std::ffi::CString::new(fixtures.join("pipe.yaml").as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    glib::MainContext::default().block_on(async {
+        target(&tab, &root.join("log.txt")).await;
+        set_preview_file(&tab, &fixtures, "binary.toml", "text/plain");
+        wait_for_preview_title(&tab, "binary.toml").await;
+        assert!(has_preview_label(&tab, "Preview unavailable — file details shown below"));
+
+        set_preview_file(&tab, &fixtures, "missing.yaml", "application/octet-stream");
+        wait_for_preview_title(&tab, "missing.yaml").await;
+        assert!(has_preview_label(&tab, "Preview unavailable — file details shown below"));
+
+        // A regular file can be replaced by a pipe after the listing was read.
+        set_preview_file(&tab, &fixtures, "pipe.yaml", "application/octet-stream");
+        wait_for_preview_title(&tab, "pipe.yaml").await;
+        assert!(has_preview_label(&tab, "Preview unavailable — file details shown below"));
+
+        set_preview_file(&tab, &fixtures, "obsolete.yml", "application/octet-stream");
+        set_preview_file(&tab, &root, "wide.png", "image/png");
+        wait_for_preview_title(&tab, "wide.png").await;
+        assert!(picture(&tab).paintable().is_some());
+        assert!(!has_preview_label(&tab, "obsolete.yml"));
+    });
+    cleanup(&app, root);
+}
+
 #[test]
 #[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
 fn this_pc_preview_shows_system_information() {

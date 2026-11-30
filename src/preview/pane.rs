@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -102,11 +103,32 @@ fn preview_kind(count: u64, info: Option<&gio::FileInfo>) -> PreviewKind {
     let content_type = info.content_type().unwrap_or_default();
     if content_type.starts_with("image/") {
         PreviewKind::Image
-    } else if super::is_texty(&content_type) {
+    } else if super::is_texty(&content_type)
+        || (info.file_type() == gio::FileType::Regular
+            && info.has_attribute("standard::name")
+            && has_config_extension(&info.name())
+            && (content_type.is_empty()
+                || gio::content_type_is_unknown(&content_type)
+                || matches!(
+                    content_type.as_str(),
+                    "application/yaml"
+                        | "application/x-yaml"
+                        | "application/toml"
+                        | "application/x-toml"
+                )))
+    {
         PreviewKind::Text
     } else {
         PreviewKind::Card
     }
+}
+
+fn has_config_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["yml", "yaml", "toml", "ini", "conf", "cfg"]
+            .into_iter()
+            .any(|expected| extension.eq_ignore_ascii_case(expected))
+    })
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
@@ -117,7 +139,11 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
     }
 }
 
-fn read_text(mut reader: impl Read, cancelled: &AtomicBool) -> io::Result<String> {
+fn read_text(
+    mut reader: impl Read,
+    cancelled: &AtomicBool,
+    check_config_text: bool,
+) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 4096];
     while bytes.len() < TEXT_LIMIT {
@@ -128,6 +154,17 @@ fn read_text(mut reader: impl Read, cancelled: &AtomicBool) -> io::Result<String
             break;
         }
         bytes.extend_from_slice(&chunk[..read]);
+    }
+    if check_config_text {
+        let has_control_bytes = bytes.iter().any(|&byte| {
+            byte.is_ascii_control() && !matches!(byte, b'\t' | b'\n' | b'\r' | 0x0c)
+        });
+        // The preview limit can cut the last UTF-8 character in half.
+        let invalid_utf8 = std::str::from_utf8(&bytes)
+            .is_err_and(|error| bytes.len() < TEXT_LIMIT || error.error_len().is_some());
+        if has_control_bytes || invalid_utf8 {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -624,11 +661,15 @@ impl Pane {
                         check_cancelled(&cancel)?;
                         match kind {
                             PreviewKind::Text => {
-                                let file = std::fs::File::open(path)?;
+                                let file = std::fs::OpenOptions::new()
+                                    .read(true)
+                                    .custom_flags(libc::O_NONBLOCK)
+                                    .open(&path)?;
                                 if !file.metadata()?.is_file() {
                                     return Err(io::Error::from(io::ErrorKind::InvalidInput));
                                 }
-                                read_text(file, &cancel).map(Loaded::Text)
+                                read_text(file, &cancel, has_config_extension(&path))
+                                    .map(Loaded::Text)
                             }
                             PreviewKind::Folder => {
                                 count_children(&path, &cancel).map(Loaded::Folder)
@@ -877,12 +918,12 @@ mod tests {
         let mut bytes = vec![b'a'; TEXT_LIMIT - 1];
         bytes.extend_from_slice("€and more".as_bytes());
         let mut reader = Cursor::new(bytes);
-        let text = read_text(&mut reader, &AtomicBool::new(false)).unwrap();
+        let text = read_text(&mut reader, &AtomicBool::new(false), true).unwrap();
         assert_eq!(reader.position(), TEXT_LIMIT as u64);
         assert!(text.ends_with('\u{fffd}'));
         assert_eq!(text.chars().count(), TEXT_LIMIT);
         assert_eq!(
-            read_text(Cursor::new([0xff]), &AtomicBool::new(false)).unwrap(),
+            read_text(Cursor::new([0xff]), &AtomicBool::new(false), false).unwrap(),
             "\u{fffd}"
         );
     }
@@ -939,7 +980,7 @@ mod tests {
     fn cancelled_preview_stops_reading() {
         let mut reader = Cursor::new(b"unread");
         assert_eq!(
-            read_text(&mut reader, &AtomicBool::new(true))
+            read_text(&mut reader, &AtomicBool::new(true), false)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Interrupted
