@@ -787,7 +787,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("close-tab", &["<ctrl>w"]),
     ("close-window", &["<ctrl>q"]),
     ("reopen-tab", &["<ctrl><shift>t"]),
-    ("select-all", &["<ctrl>a"]),
+    ("select-all-keyboard", &["<ctrl>a"]),
     ("refresh", &["<ctrl>r", "F5"]),
     ("find", &["<ctrl>f"]),
     ("preview-pane", &["<ctrl><shift>p"]),
@@ -843,6 +843,15 @@ fn install_actions(app: &adw::Application, state: &Rc<App>) {
     action!("select-all", |s: &Rc<App>| {
         let tab = navigation::active_tab(s);
         visible_selection(&tab).select_all();
+    });
+    action!("select-all-keyboard", |s: &Rc<App>| {
+        if let Some(entry) =
+            gtk::prelude::RootExt::focus(&s.window).and_downcast::<gtk::Editable>()
+        {
+            entry.select_region(0, -1);
+        } else if let Some(action) = s.window.lookup_action("select-all") {
+            action.activate(None);
+        }
     });
     action!("refresh", |s: &Rc<App>| {
         let tab = navigation::active_tab(s);

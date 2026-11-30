@@ -321,28 +321,32 @@ mod tests {
 
 // Prefer a complete absolute path; two spaces or a tab separate ls columns.
 // Keep quotes, URLs, and plain names together so an inner quote cannot steal a match.
+// Include web URL wrappers so the plain-name alternative cannot cut off query parameters.
 const PATTERNS: [&str; 2] = [
     r#"^[ \t]*(?:/|~/|\./|\.\./)(?:\\[^\r\n]|[^\s\\]| [^\s])*[ \t]*$"#,
-    r#""(?:\\[^\r\n]|[^"\\\r\n])+"|'(?:[^'\r\n]|'\\'')+'|(?i:[a-z][a-z0-9+.-]*://)[^\s<>"]+|(?:\\[^\r\n]|[^\s<>"|;&\\])+"#,
+    r#""(?:\\[^\r\n]|[^"\\\r\n])+"|'(?:[^'\r\n]|'\\'')+'|(?:[\[({]*(?i:https?)|(?i:[a-z][a-z0-9+.-]*))://[^\s<>"]+|(?:\\[^\r\n]|[^\s<>"|;&\\])+"#,
 ];
 
 fn clean_detected(raw: &str) -> String {
     let mut text = raw.trim();
-    if text
+    let url = text.trim_start_matches(['(', '[', '{']);
+    if url
         .get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-        || text
+        || url
             .get(..8)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
     {
+        text = url;
         loop {
-            let next = text.trim_end_matches(['.', ',', ';', '!']);
-            let next =
-                if next.ends_with(')') && next.matches(')').count() > next.matches('(').count() {
-                    &next[..next.len() - 1]
-                } else {
-                    next
-                };
+            let mut next = text.trim_end_matches(['.', ',', ';', '!']);
+            for (opening, closing) in [('(', ')'), ('[', ']'), ('{', '}')] {
+                if next.ends_with(closing)
+                    && next.matches(closing).count() > next.matches(opening).count()
+                {
+                    next = &next[..next.len() - 1];
+                }
+            }
             if next == text {
                 break;
             }
@@ -424,6 +428,23 @@ mod detection_tests {
                     "{line:?} at {}",
                     start + offset
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_detection_unwraps_web_urls() {
+        for (line, target) in [
+            ("Listening on [http://0.0.0.0:8001/]", "http://0.0.0.0:8001/"),
+            ("[http://[::1]:8001/]", "http://[::1]:8001/"),
+            ("See (https://example.org/a(b))", "https://example.org/a(b)"),
+            ("{[https://example.org/path]}", "https://example.org/path"),
+            ("[https://example.org/?a=1&b=2]", "https://example.org/?a=1&b=2"),
+            ("(https://example.org/?a=1;b=2)", "https://example.org/?a=1;b=2"),
+        ] {
+            let start = line.find(target).unwrap();
+            for (offset, _) in target.char_indices() {
+                assert_eq!(detected(line, start + offset).as_deref(), Some(target));
             }
         }
     }
@@ -894,13 +915,27 @@ mod gtk_tests {
             unsafe { term.data::<gtk::PopoverMenu>("fs-context-menu").unwrap().as_ref().popdown(); }
             wait_for(|| std::fs::read_to_string(&received).is_ok_and(|capture| capture == format!("{plain}\n"))).await;
 
+            term.feed_child(b"sleep 30\n");
+            let pid = session.pid.get().unwrap().0;
+            let pty = term.pty().unwrap();
+            wait_for(|| unsafe { libc::tcgetpgrp(pty.fd().as_raw_fd()) } != pid).await;
+            assert!(directory(&session).is_err());
+            let wrapped = "http://0.0.0.0:8001/?a=1&b=2;c=3";
+            let (x, y) = feed_target(term, &format!("Listening on [{wrapped}]\r\n"), wrapped).await;
+            let hit = hit_at(term, &Rc::downgrade(&session), x, y).unwrap();
+            assert_eq!(hit.target, Ok(Target::Web(wrapped.into())));
+            activate_target(&tab.terminal.open, hit.target);
+            wait_for(|| std::fs::read_to_string(&received).is_ok_and(|capture| {
+                capture == format!("{plain}\n{wrapped}\n")
+            })).await;
+
             let linked = "https://127.0.0.1/osc8!";
             let (x, y) = feed_target(term, &format!("\x1b]8;;{linked}\x1b\\hidden label\x1b]8;;\x1b\\\r\n"), linked).await;
             let hit = hit_at(term, &Rc::downgrade(&session), x, y).unwrap();
             assert!(should_open(gdk::BUTTON_PRIMARY, 1, gdk::ModifierType::CONTROL_MASK));
             activate_target(&tab.terminal.open, hit.target);
             wait_for(|| std::fs::read_to_string(&received).is_ok_and(|capture| {
-                capture == format!("{plain}\n{linked}\n")
+                capture == format!("{plain}\n{wrapped}\n{linked}\n")
             })).await;
             tab.terminal.shutdown();
             app.window.close();

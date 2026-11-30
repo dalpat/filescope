@@ -1056,6 +1056,67 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+    fn ctrl_a_selects_inline_rename_text() {
+        use super::super as window;
+        use super::*;
+
+        let config = glib::user_config_dir().join("filescope");
+        assert!(config.starts_with(std::env::temp_dir()));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings"), "automatic_updates=false\n").unwrap();
+        adw::init().unwrap();
+        let application = adw::Application::builder()
+            .application_id("dev.filescope.InlineRenameKeysTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        application.register(gio::Cancellable::NONE).unwrap();
+        let root = glib::mkdtemp(std::env::temp_dir().join("filescope-rename-keys-XXXXXX"))
+            .expect("create a unique rename test directory");
+        std::fs::create_dir(root.join("drafts")).unwrap();
+        std::fs::write(root.join("report.txt"), "").unwrap();
+
+        glib::MainContext::default().block_on(async {
+            window::open_files(&application, &[gio::File::for_path(&root)]);
+            let app = window::app_state(&application).unwrap();
+            let tab = window::navigation::active_tab(&app);
+            gtk::prelude::WidgetExt::activate_action(
+                &app.window, "win.view-mode", Some(&"grid".to_variant()),
+            ).unwrap();
+            let widget = tab.grid_view.upcast_ref::<gtk::Widget>();
+            for _ in 0..200 {
+                app.window.allocate(800, 500, -1, None);
+                if (0..2).all(|index| cell_at_position(widget, index).is_some()) {
+                    break;
+                }
+                glib::timeout_future(std::time::Duration::from_millis(10)).await;
+            }
+            let actions = application.actions_for_accel("<ctrl>a");
+            assert_eq!(actions.len(), 1);
+            let press_ctrl_a = || {
+                gtk::prelude::WidgetExt::activate_action(&app.window, &actions[0], None).unwrap();
+            };
+
+            for index in 0..2 {
+                tab.selection.select_item(index, true);
+                assert!(start_inline_rename(&app, &tab));
+                let cell = cell_at_position(widget, index).unwrap();
+                let entry = find_name_stack(&cell).unwrap().visible_child()
+                    .and_downcast::<gtk::Entry>().unwrap();
+                entry.select_region(0, 1);
+                press_ctrl_a();
+                assert_eq!(entry.selection_bounds(), Some((0, entry.text_length() as i32)));
+                assert_eq!(tab.selection.selection().size(), 1);
+                tab.grid_view.grab_focus();
+            }
+            press_ctrl_a();
+            assert_eq!(tab.selection.selection().size(), 2);
+            app.window.close();
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires an isolated graphical session"]
     fn zoom_refreshes_icon_resolution_and_cancels_small_row_thumbnails() {
         use super::*;
