@@ -17,6 +17,7 @@ mod close;
 mod commands;
 mod columns;
 mod directory;
+mod empty_menu;
 mod navigation;
 mod location;
 mod places;
@@ -38,6 +39,8 @@ mod capability_tests;
 mod launch_tests;
 #[cfg(test)]
 mod close_tests;
+#[cfg(test)]
+mod empty_menu_tests;
 
 
 const CSS: &str = "
@@ -1197,30 +1200,46 @@ fn context_menu_for(app: &Rc<App>, on_item: bool) -> gio::Menu {
         }
         menu.append_section(None, &edit);
     } else {
-        let folder = gio::Menu::new();
-        folder.append(Some("New Folder"), Some("win.new-folder"));
-        if has_clip {
-            folder.append(Some("Paste"), Some("win.paste"));
-        }
-        folder.append(Some("Select All"), Some("win.select-all"));
-        menu.append_section(None, &folder);
+        return folder_context_menu(app, false, true);
+    }
+    menu
+}
 
-        let place = gio::Menu::new();
-        place.append(Some("Copy Path"), Some("win.copy-folder-path"));
-        place.append(Some("Open Terminal Here"), Some("win.open-terminal"));
-        place.append(Some("Bookmark This Folder"), Some("win.bookmark"));
-        menu.append_section(None, &place);
+fn folder_context_menu(app: &App, empty: bool, writable: bool) -> gio::Menu {
+    let group = if empty { empty_menu::ACTION_GROUP } else { "win" };
+    let append = |menu: &gio::Menu, label, action| {
+        menu.append(Some(label), Some(&format!("{group}.{action}")));
+    };
+    let menu = gio::Menu::new();
+    let folder = gio::Menu::new();
+    if writable {
+        append(&folder, "New Folder", "new-folder");
+        if clipboard_has_files(app) {
+            append(&folder, "Paste", "paste");
+        }
+    }
+    if empty {
+        append(&folder, "Properties", "folder-properties");
+    } else {
+        append(&folder, "Select All", "select-all");
+    }
+    menu.append_section(None, &folder);
 
-        let history = gio::Menu::new();
-        if !app.undo_stack.borrow().is_empty() {
-            history.append(Some("Undo"), Some("win.undo"));
-        }
-        if !app.redo_stack.borrow().is_empty() {
-            history.append(Some("Redo"), Some("win.redo"));
-        }
-        if history.n_items() > 0 {
-            menu.append_section(None, &history);
-        }
+    let place = gio::Menu::new();
+    append(&place, "Copy Path", "copy-folder-path");
+    append(&place, "Open Terminal Here", "open-terminal");
+    append(&place, "Bookmark This Folder", "bookmark");
+    menu.append_section(None, &place);
+
+    let history = gio::Menu::new();
+    if !app.undo_stack.borrow().is_empty() {
+        append(&history, "Undo", "undo");
+    }
+    if !app.redo_stack.borrow().is_empty() {
+        append(&history, "Redo", "redo");
+    }
+    if history.n_items() > 0 {
+        menu.append_section(None, &history);
     }
     menu
 }

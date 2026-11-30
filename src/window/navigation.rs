@@ -176,6 +176,7 @@ pub(super) fn new_tab(app: &Rc<super::App>, dir: gio::File, select: bool) {
     // Context menu.
     super::view::attach_context_menu(app, &grid_view);
     super::view::attach_context_menu(app, &column_view);
+    super::view::attach_context_menu(app, &empty_page);
 
     // Drag starts on an item. Empty space is the rubber band, set on the views above.
     // Drop still targets the whole view: a folder, or the empty space around it.

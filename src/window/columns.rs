@@ -459,6 +459,7 @@ impl Pane {
         view.add_controller(key);
         view::attach_view_keys(app, &view);
         view::attach_context_menu(app, &view);
+        view::attach_context_menu(app, &column.message);
         view::attach_drop_target(app, tab, &view);
         view::watch_metadata(&column.contents.items, &view);
         source.set_file(Some(&file));
@@ -808,7 +809,10 @@ pub(super) fn focus_widget(app: &Rc<App>, tab: &Rc<Tab>, widget: &gtk::Widget) {
         .borrow()
         .entries
         .iter()
-        .position(|(_, c)| c.view.upcast_ref::<gtk::Widget>() == widget);
+        .position(|(_, c)| {
+            c.view.upcast_ref::<gtk::Widget>() == widget
+                || c.message.upcast_ref::<gtk::Widget>() == widget
+        });
     if let Some(index) = index {
         tab.columns.focus(app, tab, index, true);
     }

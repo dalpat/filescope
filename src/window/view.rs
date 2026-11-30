@@ -114,6 +114,13 @@ pub(super) fn attach_context_menu(app: &Rc<super::App>, widget: &impl IsA<gtk::W
             false
         };
         super::update_chrome(&app);
+        if !on_item
+            && selection.n_items() == 0
+            && matches!(tab.view_stack.visible_child_name().as_deref(), Some("empty" | "columns"))
+        {
+            super::empty_menu::show(&app, &tab, &view, x, y);
+            return;
+        }
         let menu = super::context_menu_for(&app, on_item);
         popup_context_menu(&view, &menu, x, y);
     });

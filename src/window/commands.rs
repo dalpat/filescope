@@ -1114,7 +1114,7 @@ pub(super) fn show_properties(app: &Rc<super::App>) {
     });
 }
 
-fn properties_dialog(app: &Rc<super::App>, file: &gio::File, info: &gio::FileInfo) {
+pub(super) fn properties_dialog(app: &Rc<super::App>, file: &gio::File, info: &gio::FileInfo) {
     let name = info.display_name().to_string();
     let is_dir = info.file_type() == gio::FileType::Directory;
     let kind = if is_dir {
