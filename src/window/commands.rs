@@ -1290,7 +1290,7 @@ mod search_path_tests {
 pub(super) fn with_local_paths(app: &Rc<super::App>, tab: &Rc<super::Tab>, paths: Vec<PathBuf>, action: impl FnOnce(&Rc<super::App>, &Rc<super::Tab>) + 'static) {
     let generation = tab.navigation_generation.get();
     let selected = super::navigation::selected_uris(&super::visible_selection(tab));
-    let work = super::BackgroundWork::new(app);
+    let work = super::BackgroundWork::inspection(app);
     let weak_app = Rc::downgrade(app); let weak_tab = Rc::downgrade(tab);
     glib::spawn_future_local(async move {
         let local = gio::spawn_blocking(move || paths.iter().all(|path| std::fs::symlink_metadata(path).is_ok())).await;

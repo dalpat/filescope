@@ -2,6 +2,7 @@
 //! and lives in commands.rs.
 
 use std::cell::{Cell, RefCell};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -18,6 +19,46 @@ struct Session {
     pid: Cell<Option<gtk::glib::Pid>>,
     closing: Cell<bool>,
     exited: Cell<bool>,
+}
+
+pub(super) enum CloseActivity {
+    Unknown,
+    Shell { pid: libc::pid_t, pty: OwnedFd, executable: PathBuf },
+}
+
+impl CloseActivity {
+    pub(super) fn has_work(self) -> bool {
+        let Self::Shell { pid, pty, executable } = self else { return true; };
+        let process = PathBuf::from(format!("/proc/{pid}"));
+        // A changed foreground group or executable means the shell is running a command.
+        if unsafe { libc::tcgetpgrp(pty.as_raw_fd()) } != pid
+            || std::fs::read_link(process.join("exe")).ok().as_ref() != Some(&executable)
+        {
+            return true;
+        }
+        if !matches!(process_state(&process), Ok(Some(b'S'))) {
+            return true;
+        }
+        // The shell's own foreground group can be idle while it still owns background jobs.
+        std::fs::read_dir(process.join("task")).map_or(true, |mut threads| {
+            threads.any(|thread| {
+                thread.and_then(|thread| std::fs::read_to_string(thread.path().join("children")))
+                    .map_or(true, |children| children.split_whitespace().any(|child| {
+                        // Some shells leave completed children unreaped until the next command.
+                        match process_state(&process.with_file_name(child)) {
+                            Ok(Some(b'Z' | b'X')) => false,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                            _ => true,
+                        }
+                    }))
+            })
+        })
+    }
+}
+
+fn process_state(process: &Path) -> std::io::Result<Option<u8>> {
+    let stat = std::fs::read_to_string(process.join("stat"))?;
+    Ok(stat.rsplit_once(") ").and_then(|(_, fields)| fields.bytes().next()))
 }
 
 impl Session {
@@ -139,6 +180,23 @@ impl Pane {
 
     pub(super) fn has_live_session(&self) -> bool {
         self.shell.borrow().is_some() && self.session.borrow().as_ref().is_some_and(|session| !session.exited.get())
+    }
+
+    pub(super) fn close_activity(&self) -> Option<CloseActivity> {
+        if !self.has_live_session() {
+            return None;
+        }
+        let session = self.session.borrow();
+        let session = session.as_ref()?;
+        let activity = match (
+            session.pid.get(),
+            session.terminal.pty().and_then(|pty| pty.fd().try_clone_to_owned().ok()),
+            session.shell_exe.clone(),
+        ) {
+            (Some(pid), Some(pty), Some(executable)) => CloseActivity::Shell { pid: pid.0, pty, executable },
+            _ => CloseActivity::Unknown,
+        };
+        Some(activity)
     }
 
     pub(super) fn widget(&self) -> gtk::Paned {

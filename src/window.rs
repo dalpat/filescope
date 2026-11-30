@@ -13,6 +13,7 @@ use crate::{archive, bookmarks, format, preview, settings, undo};
 use settings::ViewMode;
 
 mod batch_rename;
+mod close;
 mod commands;
 mod columns;
 mod directory;
@@ -35,6 +36,8 @@ mod operation_tests;
 mod capability_tests;
 #[cfg(test)]
 mod launch_tests;
+#[cfg(test)]
+mod close_tests;
 
 
 const CSS: &str = "
@@ -258,27 +261,47 @@ struct App {
 
 thread_local! {
     static BACKGROUND_WORK: Cell<usize> = const { Cell::new(0) };
+    static BACKGROUND_OPERATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Main-thread guard: jobs outlive windows and must finish before restart or exit.
 struct BackgroundWork {
     _hold: Option<gio::ApplicationHoldGuard>,
+    operation: bool,
 }
 
 impl BackgroundWork {
     fn new(app: &App) -> Self {
+        Self::hold(app, true)
+    }
+
+    fn inspection(app: &App) -> Self {
+        Self::hold(app, false)
+    }
+
+    fn hold(app: &App, operation: bool) -> Self {
         BACKGROUND_WORK.with(|count| count.set(count.get() + 1));
-        Self { _hold: app.window.application().map(|application| application.hold()) }
+        if operation {
+            BACKGROUND_OPERATIONS.with(|count| count.set(count.get() + 1));
+        }
+        Self { _hold: app.window.application().map(|application| application.hold()), operation }
     }
 
     fn active() -> bool {
         BACKGROUND_WORK.with(|count| count.get() != 0)
+    }
+
+    fn operations_active() -> bool {
+        BACKGROUND_OPERATIONS.with(|count| count.get() != 0)
     }
 }
 
 impl Drop for BackgroundWork {
     fn drop(&mut self) {
         BACKGROUND_WORK.with(|count| count.set(count.get() - 1));
+        if self.operation {
+            BACKGROUND_OPERATIONS.with(|count| count.set(count.get() - 1));
+        }
     }
 }
 
@@ -546,49 +569,12 @@ fn build(app: &adw::Application) {
     };
     commands::set_action_state(&state, "sort", &sort_name.to_variant());
 
-    // Remember preferences for next launch.
-    {
-        let state = state.clone();
-        let application = app.downgrade();
-        window.connect_close_request(move |window| {
-            state.location.stop();
-            preview::close_sushi(window);
-            save_settings(&state);
-            for tab in state.tabs.borrow().iter() {
-                tab.shutdown();
-            }
-            // The search service can outlive this window. Reopening must build
-            // a new window instead of presenting the destroyed one.
-            if let Some(application) = application.upgrade()
-                && app_state(&application).as_ref().is_some_and(|current| Rc::ptr_eq(current, &state))
-            {
-                unsafe { application.steal_data::<Rc<App>>(STATE_KEY) };
-            }
-            glib::Propagation::Proceed
-        });
-    }
+    close::connect(&state);
 
     // Chrome follows the active tab.
     {
         let state = state.clone();
         tab_view.connect_selected_page_notify(move |_| update_chrome(&state));
-    }
-    // Close a tab (keep at least one).
-    {
-        let state = state.clone();
-        tab_view.connect_close_page(move |tv, page| {
-            if tv.n_pages() <= 1 {
-                tv.close_page_finish(page, false);
-            } else {
-                for tab in state.tabs.borrow().iter().filter(|t| t.page.borrow().as_ref() == Some(page)) {
-                    recovery::remember(&state, tab);
-                    tab.shutdown();
-                }
-                state.tabs.borrow_mut().retain(|t| t.page.borrow().as_ref() != Some(page));
-                tv.close_page_finish(page, true);
-            }
-            glib::Propagation::Stop
-        });
     }
     // Header controls.
     {
@@ -796,6 +782,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("new-folder", &["<ctrl><shift>n"]),
     ("new-tab", &["<ctrl>t"]),
     ("close-tab", &["<ctrl>w"]),
+    ("close-window", &["<ctrl>q"]),
     ("reopen-tab", &["<ctrl><shift>t"]),
     ("select-all", &["<ctrl>a"]),
     ("refresh", &["<ctrl>r", "F5"]),
@@ -842,7 +829,14 @@ fn install_actions(app: &adw::Application, state: &Rc<App>) {
     action!("delete", commands::delete_selected);
     action!("new-folder", commands::new_folder);
     action!("new-tab", |s: &Rc<App>| { navigation::new_tab(s, gio::File::for_path(glib::home_dir()), true); });
-    action!("close-tab", |s: &Rc<App>| { let t = navigation::active_tab(s); if let Some(p) = t.page.borrow().as_ref() { s.tab_view.close_page(p); } });
+    action!("close-tab", |s: &Rc<App>| {
+        if s.tab_view.n_pages() <= 1 {
+            s.window.close();
+        } else if let Some(page) = s.tab_view.selected_page() {
+            s.tab_view.close_page(&page);
+        }
+    });
+    action!("close-window", |s: &Rc<App>| s.window.close());
     action!("select-all", |s: &Rc<App>| {
         let tab = navigation::active_tab(s);
         visible_selection(&tab).select_all();
@@ -1304,7 +1298,7 @@ fn toggle_terminal_pane(app: &Rc<App>) {
     if location_access(&tab) != LocationAccess::Local { return; }
     let Some(cwd) = navigation::here(&tab).as_ref().and_then(terminal_cwd) else { return; };
     let generation = tab.begin_navigation();
-    let work = BackgroundWork::new(app);
+    let work = BackgroundWork::inspection(app);
     let app = Rc::downgrade(app);
     let tab = Rc::downgrade(&tab);
     glib::spawn_future_local(async move {

@@ -877,7 +877,7 @@ pub(super) fn inspect_directory(app: &Rc<super::App>, tab: &Rc<super::Tab>) {
     let generation = tab.navigation_generation.get();
     if tab.directory_check.borrow().as_ref().is_some_and(|check| *check == (path.clone(), generation)) { return; }
     *tab.directory_check.borrow_mut() = Some((path.clone(), generation));
-    let work = super::BackgroundWork::new(app);
+    let work = super::BackgroundWork::inspection(app);
     let weak_app = Rc::downgrade(app); let weak_tab = Rc::downgrade(tab);
     glib::spawn_future_local(async move {
         let requested = path.clone();

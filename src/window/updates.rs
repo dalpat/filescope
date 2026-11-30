@@ -517,7 +517,7 @@ mod review_probes {
         glib::MainContext::default().block_on(async {
             glib::timeout_future(std::time::Duration::from_millis(150)).await;
             assert!(restart_reason(&old).is_some());
-            old.window.close();
+            super::super::close_tests::accept_window_close(&old).await;
             open_files(&application, &[gio::File::for_path(&root)]);
             let new = app_state(&application).unwrap();
             assert!(!Rc::ptr_eq(&old, &new));
@@ -580,7 +580,7 @@ mod review_probes {
                 |_, _| {},
             );
             let archive_owner = new.clone();
-            new.window.close();
+            super::super::close_tests::accept_window_close(&new).await;
             open_files(&application, &[gio::File::for_path(&root)]);
             let latest = app_state(&application).unwrap();
             let archive_blocked = restart_reason(&latest).is_some();
@@ -666,7 +666,7 @@ mod conflict_tests {
                 .unwrap();
             glib::MainContext::default().block_on(async {
                 if mode == "closed-before" {
-                    owner.window.close();
+                    super::super::close_tests::accept_window_close(&owner).await;
                 }
                 if mode == "hidden" {
                     owner.window.set_visible(false);
@@ -687,12 +687,14 @@ mod conflict_tests {
                         owner.window.close();
                         // Adwaita dismisses the active dialog on the first close request.
                         for _ in 0..50 {
-                            if owner.window.visible_dialog().is_none() {
+                            if owner.window.visible_dialog().is_none()
+                                || super::super::close_tests::window_confirmation(&owner).is_some()
+                            {
                                 break;
                             }
                             glib::timeout_future(std::time::Duration::from_millis(20)).await;
                         }
-                        owner.window.close();
+                        super::super::close_tests::accept_window_close(&owner).await;
                     }
                 }
                 let current = if mode == "hidden" {

@@ -675,7 +675,7 @@ mod tests {
             navigation::new_tab(&app, gio::File::for_path(root.join("b")), true);
             let closing = navigation::active_tab(&app);
             closing.terminal.toggle(Some(&root));
-            until(|| closing.terminal.has_live_session()).await;
+            until(|| closing.terminal.close_activity().is_some_and(|activity| !activity.has_work())).await;
             let old_grid = closing.grid_view.clone();
             commands::start_job(
                 &app,
@@ -693,6 +693,7 @@ mod tests {
                 .unwrap();
             assert!(BackgroundWork::active());
             let weak = close(&app, closing);
+            until(|| weak.upgrade().is_none()).await;
             assert!(
                 weak.upgrade().is_none(),
                 "closed view callbacks retained the tab"
