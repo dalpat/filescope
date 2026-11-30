@@ -11,7 +11,8 @@
 - System Information in the This PC preview, including OS, RAM, root storage, and
   compositor details when available.
 - YAML, TOML, INI, CONF, and CFG text previews. Markdown and HTML show passive
-  headings, paragraphs, lists, and code. Code previews use GtkSourceView 5 for
+  headings, paragraphs, lists, and code. Markdown also renders checklists,
+  tables, bold text, and inline code. Code previews use GtkSourceView 5 for
   syntax highlighting when that runtime is installed and fall back to plain text.
 - A folder context menu on empty views, Ctrl+I and Alt+Enter for selection
   Properties, and a repository link in About Filescope.
@@ -19,10 +20,19 @@
 ### Changed
 
 - Grid names wrap to three lines and preserve the ending when truncated.
+- Column and preview dividers use a thin line with a wider resize area.
 
 ### Fixed
 
 - The sidebar retains its device subscriptions so USB volume events refresh it.
+- Columns keeps the active file list in view when the preview opens or resizes.
+- Ctrl+A selects the filename during inline rename. Wrapped terminal URLs retain
+  their query parameters when opened.
+
+### Known issue
+
+- A terminal integration test still fails on a quoted local path with spaces and
+  Japanese characters. This failure is accepted for 0.9.0.
 
 Native packages and Flatpak remain planned for 0.10.0.
 

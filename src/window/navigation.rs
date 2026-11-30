@@ -75,6 +75,7 @@ pub(super) fn new_tab(app: &Rc<super::App>, dir: gio::File, select: bool) {
     view_stack.set_hexpand(true);
     view_stack.set_size_request(160, -1);
     browser.set_start_child(Some(&view_stack));
+    browser.add_css_class("fs-browser-divider");
     let terminal_pane = super::terminal::Pane::new();
     terminal_pane.widget().set_start_child(Some(&browser));
     content.append(&terminal_pane.widget());
@@ -173,6 +174,8 @@ pub(super) fn new_tab(app: &Rc<super::App>, dir: gio::File, select: bool) {
         let tab = Rc::downgrade(&tab);
         dir_list.connect_loading_notify(move |_| { if let (Some(app), Some(tab)) = (app.upgrade(), tab.upgrade()) { refresh_view_mode(&app, &tab, false); } });
     }
+    super::columns::watch_viewport(&tab);
+
     // Context menu.
     super::view::attach_context_menu(app, &grid_view);
     super::view::attach_context_menu(app, &column_view);

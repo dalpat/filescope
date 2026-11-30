@@ -4,6 +4,8 @@ use std::path::Path;
 
 use gtk::prelude::*;
 
+mod markdown;
+
 #[derive(Clone, Copy)]
 pub(super) enum Format {
     Markdown,
@@ -34,12 +36,15 @@ impl Format {
         }
     }
 
-    pub(super) fn parse(self, source: &str) -> Option<Vec<Block>> {
+    pub(super) fn parse(self, source: &str) -> Option<Document> {
         let blocks = match self {
-            Self::Markdown => markdown(source),
+            Self::Markdown => markdown::parse(source),
             Self::Html => html(source)?,
         };
-        (!blocks.is_empty()).then_some(blocks)
+        (!blocks.is_empty()).then_some(Document {
+            blocks,
+            markdown: matches!(self, Self::Markdown),
+        })
     }
 }
 
@@ -51,98 +56,20 @@ enum Kind {
     Code,
 }
 
-pub(super) struct Block {
-    kind: Kind,
-    text: String,
+pub(super) struct Document {
+    blocks: Vec<Block>,
+    markdown: bool,
+}
+
+enum Block {
+    Text(Kind, String),
+    Table(Vec<Vec<String>>),
 }
 
 fn push(blocks: &mut Vec<Block>, kind: Kind, text: &str) {
     if !text.trim().is_empty() {
-        blocks.push(Block {
-            kind,
-            text: text.to_owned(),
-        });
+        blocks.push(Block::Text(kind, text.to_owned()));
     }
-}
-
-fn fence(text: &str) -> Option<(u8, usize)> {
-    let marker = *text.as_bytes().first()?;
-    if !matches!(marker, b'\x60' | b'~') {
-        return None;
-    }
-    let len = text.bytes().take_while(|byte| *byte == marker).count();
-    (len >= 3).then_some((marker, len))
-}
-
-fn markdown(source: &str) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    let mut paragraph = String::new();
-    let mut code = String::new();
-    let mut open_fence = None;
-    for line in source.lines() {
-        let text = line.trim();
-        if let Some((marker, len)) = open_fence {
-            if fence(text).is_some_and(|(end, width)| {
-                end == marker && width >= len && text[width..].trim().is_empty()
-            }) {
-                push(&mut blocks, Kind::Code, code.trim_end_matches('\n'));
-                code.clear();
-                open_fence = None;
-            } else {
-                code.push_str(line);
-                code.push('\n');
-            }
-            continue;
-        }
-
-        let heading_marks = text.bytes().take_while(|byte| *byte == b'#').count();
-        let heading = (1..=6).contains(&heading_marks)
-            && text[heading_marks..].starts_with(char::is_whitespace);
-        let setext = !paragraph.is_empty()
-            && !text.is_empty()
-            && (text.bytes().all(|byte| byte == b'=') || text.bytes().all(|byte| byte == b'-'));
-        let item = text.split_once(char::is_whitespace).filter(|(prefix, _)| {
-            matches!(*prefix, "-" | "+" | "*")
-                || prefix.strip_suffix(['.', ')']).is_some_and(|digits| {
-                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-                })
-        });
-        open_fence = fence(text);
-        if text.is_empty() || heading || setext || item.is_some() || open_fence.is_some() {
-            push(
-                &mut blocks,
-                if setext {
-                    Kind::Heading
-                } else {
-                    Kind::Paragraph
-                },
-                &paragraph,
-            );
-            paragraph.clear();
-            if heading {
-                push(&mut blocks, Kind::Heading, text[heading_marks..].trim());
-            } else if let Some((prefix, item)) = item {
-                let prefix = if matches!(prefix, "-" | "+" | "*") {
-                    "•"
-                } else {
-                    prefix
-                };
-                push(
-                    &mut blocks,
-                    Kind::ListItem,
-                    &format!("{prefix} {}", item.trim()),
-                );
-            }
-        } else {
-            if !paragraph.is_empty() {
-                paragraph.push(' ');
-            }
-            paragraph.push_str(text);
-        }
-    }
-    push(&mut blocks, Kind::Paragraph, &paragraph);
-    push(&mut blocks, Kind::Code, code.trim_end_matches('\n'));
-    blocks
 }
 
 struct Html {
@@ -319,7 +246,7 @@ fn entity(name: &str) -> Option<char> {
     (character != '\0').then_some(character)
 }
 
-pub(super) fn fill(buffer: &gtk::TextBuffer, blocks: Vec<Block>) {
+fn fill(buffer: &gtk::TextBuffer, blocks: &[Block], markdown: bool) {
     let heading = gtk::TextTag::builder()
         .name("markup-heading")
         .weight(700)
@@ -329,25 +256,141 @@ pub(super) fn fill(buffer: &gtk::TextBuffer, blocks: Vec<Block>) {
         .name("markup-code")
         .family("monospace")
         .build();
+    let strong = gtk::TextTag::builder()
+        .name("markup-strong")
+        .weight(700)
+        .build();
     let tags = buffer.tag_table();
     tags.add(&heading);
     tags.add(&code);
+    tags.add(&strong);
     let mut cursor = buffer.end_iter();
     let mut previous = None;
     for block in blocks {
+        let Block::Text(kind, text) = block else {
+            unreachable!()
+        };
+        let kind = *kind;
         if let Some(previous) = previous {
-            let gap = if previous == Kind::ListItem && block.kind == Kind::ListItem {
+            let gap = if previous == Kind::ListItem && kind == Kind::ListItem {
                 "\n"
             } else {
                 "\n\n"
             };
             buffer.insert(&mut cursor, gap);
         }
-        match block.kind {
-            Kind::Heading => buffer.insert_with_tags(&mut cursor, &block.text, &[&heading]),
-            Kind::Code => buffer.insert_with_tags(&mut cursor, &block.text, &[&code]),
-            Kind::ListItem | Kind::Paragraph => buffer.insert(&mut cursor, &block.text),
+        if kind == Kind::Code {
+            buffer.insert_with_tags(&mut cursor, text, &[&code]);
+        } else {
+            let mut insert = |text: &str, style| {
+                let mut tags = Vec::with_capacity(2);
+                if kind == Kind::Heading {
+                    tags.push(&heading);
+                }
+                match style {
+                    Some(markdown::Inline::Code) => tags.push(&code),
+                    Some(markdown::Inline::Strong) => tags.push(&strong),
+                    None => {}
+                }
+                buffer.insert_with_tags(&mut cursor, text, &tags);
+            };
+            if markdown {
+                markdown::inline(text, insert);
+            } else {
+                insert(text, None);
+            }
         }
-        previous = Some(block.kind);
+        previous = Some(kind);
     }
+}
+
+fn text_preview(blocks: &[Block], markdown: bool) -> gtk::TextView {
+    let view = super::text_view(gtk::TextView::new(), false);
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    fill(&view.buffer(), blocks, markdown);
+    view
+}
+
+fn table_preview(rows: &[Vec<String>]) -> gtk::Widget {
+    let grid = gtk::Grid::new();
+    grid.add_css_class("fs-markdown-table");
+    for (y, row) in rows.iter().enumerate() {
+        for x in 0..rows[0].len() {
+            let mut formatted = String::new();
+            markdown::inline(row.get(x).map_or("", String::as_str), |text, style| {
+                let text = gtk::glib::markup_escape_text(text);
+                match style {
+                    Some(markdown::Inline::Code) => formatted.push_str(&format!("<tt>{text}</tt>")),
+                    Some(markdown::Inline::Strong) => formatted.push_str(&format!("<b>{text}</b>")),
+                    None => formatted.push_str(&text),
+                }
+            });
+            let label = gtk::Label::builder()
+                .label(formatted)
+                .use_markup(true)
+                .xalign(0.0)
+                .yalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .width_chars(5)
+                .max_width_chars(32)
+                .hexpand(true)
+                .selectable(true)
+                .build();
+            label.add_css_class("fs-markdown-table-cell");
+            if y == 0 {
+                label.add_css_class("heading");
+            }
+            grid.attach(&label, x as i32, y as i32, 1, 1);
+        }
+    }
+    if rows[0].len() <= 2 {
+        grid.set_margin_start(12);
+        grid.set_margin_end(12);
+        return grid.upcast();
+    }
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .margin_start(12)
+        .margin_end(12)
+        .child(&grid)
+        .build()
+        .upcast()
+}
+
+pub(super) fn widget(document: Document) -> gtk::Widget {
+    let Document { blocks, markdown } = document;
+    if blocks.iter().all(|block| matches!(block, Block::Text(..))) {
+        return text_preview(&blocks, markdown).upcast();
+    }
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.add_css_class("fs-markdown-document");
+    let mut start = 0;
+    // Keep large previews from constructing an unbounded number of GTK labels.
+    let mut remaining_cells = 512usize;
+    for (index, block) in blocks.iter().enumerate() {
+        let Block::Table(rows) = block else { continue };
+        if start < index {
+            content.append(&text_preview(&blocks[start..index], markdown));
+        }
+        let cells = rows[0].len() * rows.len();
+        if cells <= remaining_cells {
+            remaining_cells -= cells;
+            content.append(&table_preview(rows));
+        } else {
+            let text = rows
+                .iter()
+                .map(|row| row.join(" | "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            content.append(&text_preview(&[Block::Text(Kind::Code, text)], false));
+        }
+        start = index + 1;
+    }
+    if start < blocks.len() {
+        content.append(&text_preview(&blocks[start..], markdown));
+    }
+    content.upcast()
 }

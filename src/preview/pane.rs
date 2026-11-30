@@ -230,7 +230,7 @@ impl RequestState {
 enum Loaded {
     Folder(u64),
     Text(String),
-    Markup(Vec<markup::Block>),
+    Markup(markup::Document),
     Image(crate::icon::Pixels),
     Card,
 }
@@ -776,11 +776,8 @@ impl Pane {
                 self.fit_picture(&picture);
                 content.append(&picture);
             }
-            Some(Loaded::Markup(blocks)) => {
-                let view = text_view(gtk::TextView::new(), false);
-                view.set_wrap_mode(gtk::WrapMode::WordChar);
-                markup::fill(&view.buffer(), blocks);
-                self.body.set_child(Some(&view));
+            Some(Loaded::Markup(document)) => {
+                self.body.set_child(Some(&markup::widget(document)));
                 return;
             }
             Some(Loaded::Text(text)) => {

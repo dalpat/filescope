@@ -51,6 +51,28 @@ const CSS: &str = "
 .fs-drop { background: alpha(@accent_bg_color, 0.35); border-radius: 8px; outline: 2px solid @accent_color; outline-offset: -2px; }
 .fs-name { margin-top: 4px; }
 .fs-preview-pane { background: @window_bg_color; border-radius: 0; box-shadow: none; border-left: 1px solid alpha(@window_fg_color, 0.12); }
+.fs-browser-divider > .fs-preview-pane { border-left: none; }
+.fs-browser-divider > separator {
+  min-width: 6px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: none;
+  background-image: linear-gradient(alpha(@window_fg_color, 0.16), alpha(@window_fg_color, 0.16));
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 1px 100%;
+}
+.fs-browser-divider > separator:hover { background-color: alpha(@accent_bg_color, 0.14); }
+.fs-markdown-document { background-color: @view_bg_color; }
+.fs-markdown-table { border-top: 1px solid alpha(@window_fg_color, 0.15); border-left: 1px solid alpha(@window_fg_color, 0.15); }
+.fs-markdown-table-cell {
+  padding: 5px 8px;
+  border-right: 1px solid alpha(@window_fg_color, 0.15);
+  border-bottom: 1px solid alpha(@window_fg_color, 0.15);
+}
+.fs-markdown-table-cell.heading { background-color: alpha(@window_fg_color, 0.05); }
 .fs-hidden { opacity: 0.45; }
 columnview > header > button { padding: 2px 12px 8px; min-height: 0; }
 columnview > listview > row { border-radius: 8px; margin: 1px 8px; }

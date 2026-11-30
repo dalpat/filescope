@@ -299,6 +299,7 @@ impl Pane {
             .shrink_start_child(false)
             .shrink_end_child(false)
             .wide_handle(true)
+            .css_classes(["fs-browser-divider"])
             .position(260)
             .build();
         let column = Rc::new(Column {
@@ -693,29 +694,34 @@ impl Pane {
     }
 
     fn reveal(&self, index: usize) {
-        let start: i32 = self
-            .branch
-            .borrow()
-            .entries
+        let branch = self.branch.borrow();
+        let Some((_, column)) = branch.entries.get(index) else { return };
+        let first = branch.entries[0].1.splitter.downgrade();
+        let body = column.body.downgrade();
+        let start: i32 = branch.entries
             .iter()
             .take(index)
             .map(|(_, c)| c.width.get() + 6)
             .sum();
-        let width = self
-            .branch
-            .borrow()
-            .entries
-            .get(index)
-            .map(|(_, c)| c.width.get())
-            .unwrap_or(260);
+        let width = column.width.get();
         let adjustment = self.widget.hadjustment();
         glib::idle_add_local_once(move || {
-            let left = start as f64;
-            let right = (start + width) as f64;
-            if left < adjustment.value() {
+            let (Some(first), Some(body)) = (first.upgrade(), body.upgrade()) else { return };
+            let Some(bounds) = body.compute_bounds(&first) else { return };
+            let (left, width) = if bounds.width() > 0.0 {
+                (f64::from(bounds.x()), f64::from(bounds.width()))
+            } else {
+                (f64::from(start), f64::from(width))
+            };
+            let right = left + width;
+            let page_size = adjustment.page_size();
+            if page_size <= 0.0 {
+                return;
+            }
+            if width > page_size || left < adjustment.value() {
                 adjustment.set_value(left);
-            } else if right > adjustment.value() + adjustment.page_size() {
-                adjustment.set_value((right - adjustment.page_size()).max(0.0));
+            } else if right > adjustment.value() + page_size {
+                adjustment.set_value(right - page_size);
             }
         });
     }
@@ -797,6 +803,17 @@ impl Pane {
             }
         }
     }
+}
+
+pub(super) fn watch_viewport(tab: &Rc<Tab>) {
+    let weak = Rc::downgrade(tab);
+    // Opening or dragging the preview changes the viewport after selection updates finish.
+    tab.columns.widget.hadjustment().connect_page_size_notify(move |_| {
+        if let Some(tab) = weak.upgrade().filter(|tab| tab.columns.widget.is_mapped()) {
+            let focused = tab.columns.branch.borrow().focused;
+            tab.columns.reveal(focused);
+        }
+    });
 }
 
 pub(super) fn focus_widget(app: &Rc<App>, tab: &Rc<Tab>, widget: &gtk::Widget) {
@@ -900,6 +917,58 @@ mod gtk_tests {
             actual.type_(),
             column.file().uri()
         );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+    fn columns_preview_keeps_the_selected_column_in_view() {
+        let (application, root) = review_fixture();
+        glib::MainContext::default().block_on(async {
+            super::super::open_files(&application, &[gio::File::for_path(root.join("A"))]);
+            let app = super::super::app_state(&application).unwrap();
+            app.window.set_visible(false);
+            app.window.set_default_size(1000, 720);
+            app.window.present();
+            let tab = navigation::active_tab(&app);
+            tab.preview_pane.set_visible(false);
+            tab.preview_pane.set_width(360);
+            super::super::set_view_mode(&app, ViewMode::Columns);
+            let focused = column(&tab, 2);
+            let first = column(&tab, 0);
+            loaded(&focused).await;
+            for _ in 0..3 {
+                app.window.queue_allocate();
+                app.window.allocate(1000, 720, -1, None);
+                settle().await;
+            }
+            let adjustment = tab.columns.widget.hadjustment();
+            adjustment.set_value(adjustment.upper() - adjustment.page_size());
+            let before = adjustment.page_size();
+            assert!(before > 0.0);
+
+            focused.view.grab_focus();
+            select(&focused, "one");
+            for width in [360, 440] {
+                tab.preview_pane.set_width(width);
+                for _ in 0..3 {
+                    app.window.queue_allocate();
+                    app.window.allocate(1000, 720, -1, None);
+                    settle().await;
+                }
+                let bounds = focused.body.compute_bounds(&first.splitter).unwrap();
+                let left = adjustment.value();
+                let page = adjustment.page_size();
+                assert!(tab.preview_pane.widget.is_visible() && page < before,
+                    "preview visible={}, page={page}, before={before}", tab.preview_pane.widget.is_visible());
+                assert!(page >= f64::from(bounds.width()), "fixture must have room for the focused column");
+                assert!(
+                    f64::from(bounds.x()) >= left - 1.0 && f64::from(bounds.x() + bounds.width()) <= left + page + 1.0,
+                    "focused column at {bounds:?} is clipped by {left}..{}", left + page,
+                );
+            }
+            app.window.close();
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

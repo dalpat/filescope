@@ -65,6 +65,40 @@ fn preview_markdown_and_html_show_document_structure() {
 
 #[test]
 #[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+fn preview_markdown_formats_tasks_inline_code_and_tables() {
+    let (_application, app, tab, root) = fixture();
+    std::fs::write(
+        root.join("course.md"),
+        "**Part one** uses `tool_use`.\n\n- [x] Done\n- [ ] Next\n\n| Word | Meaning |\n| --- | :---: |\n| LLM | A **language model** |\n| Code | `<tag>a\\|b` |\n\nAfter the table.\n",
+    )
+    .unwrap();
+    glib::MainContext::default().block_on(async {
+        show(&tab, "course.md").await;
+        let view = text_view(&tab);
+        let buffer = view.buffer();
+        assert!(buffer_text(&buffer).contains("Part one uses tool_use."));
+        assert!(buffer_text(&buffer).contains("☑ Done\n☐ Next"));
+        assert!(has_tag(&buffer, "Part one", "markup-strong"));
+        assert!(has_tag(&buffer, "tool_use", "markup-code"));
+        let cells: Vec<_> = widgets(tab.preview_pane.widget.upcast_ref())
+            .into_iter()
+            .filter(|widget| widget.has_css_class("fs-markdown-table-cell"))
+            .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+            .collect();
+        assert!(cells.iter().all(|cell| cell.is_selectable()));
+        assert_eq!(
+            cells.iter().map(|cell| cell.text()).collect::<Vec<_>>(),
+            ["Word", "Meaning", "LLM", "A language model", "Code", "<tag>a|b"],
+        );
+        assert!(widgets(tab.preview_pane.widget.upcast_ref()).into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::TextView>().ok())
+            .any(|view| buffer_text(&view.buffer()).as_str() == "After the table."));
+    });
+    cleanup(&app, root);
+}
+
+#[test]
+#[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
 fn preview_markup_is_passive_and_has_safe_fallback() {
     let (_application, app, tab, root) = fixture();
     std::fs::write(
