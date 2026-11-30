@@ -2,6 +2,9 @@
 use super::*;
 use std::time::Duration;
 
+#[path = "preview_markup_tests.rs"]
+mod markup;
+
 async fn settle() {
     glib::timeout_future(Duration::from_millis(200)).await;
     // Broadway can defer frames without a visible client; still exercise native GTK allocation.

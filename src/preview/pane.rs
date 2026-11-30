@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+mod markup;
 mod system_info;
 
 const TEXT_LIMIT: usize = 64 * 1024;
@@ -102,25 +103,29 @@ fn preview_kind(count: u64, info: Option<&gio::FileInfo>) -> PreviewKind {
     }
     let content_type = info.content_type().unwrap_or_default();
     if content_type.starts_with("image/") {
-        PreviewKind::Image
-    } else if super::is_texty(&content_type)
-        || (info.file_type() == gio::FileType::Regular
-            && info.has_attribute("standard::name")
-            && has_config_extension(&info.name())
-            && (content_type.is_empty()
-                || gio::content_type_is_unknown(&content_type)
-                || matches!(
-                    content_type.as_str(),
-                    "application/yaml"
-                        | "application/x-yaml"
-                        | "application/toml"
-                        | "application/x-toml"
-                )))
-    {
-        PreviewKind::Text
-    } else {
-        PreviewKind::Card
+        return PreviewKind::Image;
     }
+    if super::is_texty(&content_type) {
+        return PreviewKind::Text;
+    }
+    if info.file_type() == gio::FileType::Regular {
+        let name = info.has_attribute("standard::name").then(|| info.name()).unwrap_or_default();
+        if markup::Format::for_file(&name, &content_type).is_some()
+            || (has_config_extension(&name)
+                && (content_type.is_empty()
+                    || gio::content_type_is_unknown(&content_type)
+                    || matches!(
+                        content_type.as_str(),
+                        "application/yaml"
+                            | "application/x-yaml"
+                            | "application/toml"
+                            | "application/x-toml"
+                    )))
+        {
+            return PreviewKind::Text;
+        }
+    }
+    PreviewKind::Card
 }
 
 fn has_config_extension(path: &Path) -> bool {
@@ -222,6 +227,7 @@ impl RequestState {
 enum Loaded {
     Folder(u64),
     Text(String),
+    Markup(Vec<markup::Block>),
     Image(crate::icon::Pixels),
     Card,
 }
@@ -657,6 +663,8 @@ impl Pane {
                         .map(Loaded::Image)
                 } else {
                     let cancel = cancel.clone();
+                    let format =
+                        markup::Format::for_file(&path, &info.content_type().unwrap_or_default());
                     gio::spawn_blocking(move || -> io::Result<Loaded> {
                         check_cancelled(&cancel)?;
                         match kind {
@@ -668,8 +676,18 @@ impl Pane {
                                 if !file.metadata()?.is_file() {
                                     return Err(io::Error::from(io::ErrorKind::InvalidInput));
                                 }
-                                read_text(file, &cancel, has_config_extension(&path))
-                                    .map(Loaded::Text)
+                                let text = read_text(
+                                    file,
+                                    &cancel,
+                                    has_config_extension(&path) || format.is_some(),
+                                )?;
+                                check_cancelled(&cancel)?;
+                                if let Some(blocks) = format.and_then(|format| format.parse(&text))
+                                {
+                                    Ok(Loaded::Markup(blocks))
+                                } else {
+                                    Ok(Loaded::Text(text))
+                                }
                             }
                             PreviewKind::Folder => {
                                 count_children(&path, &cancel).map(Loaded::Folder)
@@ -689,18 +707,19 @@ impl Pane {
             };
             // Properties needs attributes absent from the listing. GIO queries them
             // asynchronously, and the generation check still guards the result.
-            let full =
-                if !matches!(loaded, Some(Loaded::Text(_))) && !cancel.load(Ordering::Relaxed) {
-                    file.query_info_future(
-                        "standard::*,time::*,unix::*,owner::*",
-                        gio::FileQueryInfoFlags::NONE,
-                        glib::Priority::DEFAULT,
-                    )
-                    .await
-                    .ok()
-                } else {
-                    None
-                };
+            let full = if !matches!(loaded, Some(Loaded::Text(_) | Loaded::Markup(_)))
+                && !cancel.load(Ordering::Relaxed)
+            {
+                file.query_info_future(
+                    "standard::*,time::*,unix::*,owner::*",
+                    gio::FileQueryInfoFlags::NONE,
+                    glib::Priority::DEFAULT,
+                )
+                .await
+                .ok()
+            } else {
+                None
+            };
             let Some(pane) = weak.upgrade() else { return };
             pane.finish_pending(generation, loaded.is_some(), |pane| {
                 pane.show(&file, full.as_ref().unwrap_or(&info), loaded);
@@ -754,16 +773,15 @@ impl Pane {
                 self.fit_picture(&picture);
                 content.append(&picture);
             }
+            Some(Loaded::Markup(blocks)) => {
+                let view = text_view(false);
+                view.set_wrap_mode(gtk::WrapMode::WordChar);
+                markup::fill(&view.buffer(), blocks);
+                self.body.set_child(Some(&view));
+                return;
+            }
             Some(Loaded::Text(text)) => {
-                let view = gtk::TextView::builder()
-                    .editable(false)
-                    .cursor_visible(false)
-                    .monospace(true)
-                    .left_margin(12)
-                    .right_margin(12)
-                    .top_margin(12)
-                    .bottom_margin(12)
-                    .build();
+                let view = text_view(true);
                 view.buffer().set_text(&text);
                 // Direct scrolling keeps long lines from sizing the whole pane.
                 self.body.set_hscrollbar_policy(gtk::PolicyType::Automatic);
@@ -798,6 +816,18 @@ impl Pane {
         append_detail_rows(&content, rows);
         self.body.set_child(Some(&content));
     }
+}
+
+fn text_view(monospace: bool) -> gtk::TextView {
+    gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .monospace(monospace)
+        .left_margin(12)
+        .right_margin(12)
+        .top_margin(12)
+        .bottom_margin(12)
+        .build()
 }
 
 fn detail_content() -> gtk::Box {
