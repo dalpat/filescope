@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+ARG BASE=debian:13
+FROM rust:1.99.0-trixie@sha256:81015672d6939b0265f09adf96d5de125482bb1330106076956b0518e74edc90 AS rust
+FROM ${BASE}
+ARG FAMILY=deb
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin CARGO_BUILD_JOBS=2
+RUN if [ "$FAMILY" = deb ]; then \
+      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential pkg-config libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev \
+      debhelper dpkg-dev fakeroot python3 \
+      desktop-file-utils appstream dbus-daemon libgtk-4-bin gir1.2-gtk-4.0 gir1.2-adw-1 \
+      curl ca-certificates && rm -rf /var/lib/apt/lists/*; \
+    else \
+      dnf install -y gcc gcc-c++ make pkgconf-pkg-config gtk4-devel libadwaita-devel vte291-gtk4-devel \
+      rpm-build python3 desktop-file-utils appstream \
+      dbus-daemon gtk4 curl ca-certificates findutils diffutils && dnf clean all; \
+    fi
+WORKDIR /build

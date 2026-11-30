@@ -4,3 +4,7 @@
 # CI and normal builds use the system libraries, so this must not ship.
 /.cargo
 docs/specs
+.gitnexus/
+__pycache__
+spec/
+# Anythin anywhere including subfolders __pycache__/

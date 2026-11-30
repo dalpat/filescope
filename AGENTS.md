@@ -49,3 +49,12 @@ This project is indexed by GitNexus as **filescope** (404 symbols, 1272 relation
  - Do not start implementing something without reaching a shared understanding with user without explicit approval.
  - If you report a problem, lead with example and always with atleast one solution.
  - Never touch git without explicit approval.
+
+## Release specifications
+
+- For Filescope release planning and spec-writing tasks, use the `$filescope-specs` skill when available. It loads the maintained repository standard/template before writing and includes ignored spec directories in discovery.
+- Use `docs/specs/README.md` as the writing, implementation, and validation standard for every version, based on the 0.7.0 specs. Start feature specs from `docs/specs/TEMPLATE.md`.
+- Keep one canonical roadmap at `docs/specs/<version>/README.md`, with priorities, implementation order, separate Status/Validation columns, and links to bounded feature specs.
+- Include Baseline, Done, Out of scope, named Red checks, Green, Refactor, and Manual acceptance. Keep unresolved decisions explicit. Require modular code, component reuse, and maintainable architecture.
+- For implementation: one spec per session; tests before missing behavior; full checks and manual test instructions before handoff. Do not take the next spec or commit without the user's instruction. A documentation review may update multiple specs together.
+- Preserve release archives and their evidence. Never mark manual validation passed from automated checks alone or silently change agreed release scope.

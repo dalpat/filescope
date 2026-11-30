@@ -1,0 +1,16 @@
+Source: filescope
+Section: utils
+Priority: optional
+Maintainer: Filescope contributors <noreply@github.com>
+Build-Depends: debhelper-compat (= 13), cargo (>= 1.88), rustc (>= 1.88), pkg-config, libgtk-4-dev (>= 4.16), libadwaita-1-dev (>= 1.5), libvte-2.91-gtk4-dev (>= 0.70), python3
+Standards-Version: 4.7.2
+Homepage: https://github.com/dalpat/filescope
+Rules-Requires-Root: no
+
+Package: filescope
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, libgtk-4-1 (>= 4.16), libadwaita-1-0 (>= 1.5), libvte-2.91-gtk4-0 (>= 0.70), python3, xdg-utils, curl, tar, unzip, zip, xz-utils
+Recommends: libgdk-pixbuf2.0-bin
+Description: Native local file manager with previews and tabs
+ Filescope provides grid, list and column views, previews and an embedded terminal.
+ This distribution is updated by APT; it does not replace its own executable.

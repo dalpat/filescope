@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+# Quote unusual filenames so each numstat record stays on one line.
+changes=$(git -c core.quotePath=true -c diff.renames=true diff --cached --numstat --no-ext-diff --no-textconv -- . ':(exclude)package-lock.json')
+lines=$(printf '%s\n' "$changes" | awk -F '\t' '{ total += $1 + $2 } END { printf "%.0f\n", total }')
+
+# shortcut: checks the staged delta; amended/squashed commit totals need a separate check.
+if [ "$lines" -gt 300 ]; then
+    printf >&2 'Commit blocked: %s changed lines exceed the 300-line limit (additions + deletions; package-lock.json excluded).\n' "$lines"
+    printf >&2 'Split the work into smaller coherent commits, including their relevant tests. Do not bypass the hook.\n'
+    exit 1
+fi

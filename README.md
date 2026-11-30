@@ -11,7 +11,7 @@ Built with **Rust + GTK4 + libadwaita**.
 
 **0.8.1** fixes overlapping cards in This PC. See the
 [release notes](https://github.com/dalpat/filescope/releases/tag/v0.8.1).
-It keeps the x86_64 tarball channel; native packages and Flatpak move to 0.9.0.
+It keeps the x86_64 tarball channel. Native packages and Flatpak are planned for 0.10.0.
 An application build alone does not establish installed-tarball acceptance.
 
 Version 0.8.1 supports **Wayland desktops only**. X11 is outside this release's

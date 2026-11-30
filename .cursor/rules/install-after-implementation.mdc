@@ -1,0 +1,15 @@
+---
+description: Install the latest Filescope build after implementation
+alwaysApply: true
+---
+
+# Install after implementation
+
+After any change that affects the Filescope application, install it for the current user before handing off.
+
+- From the repository root, run `./install.sh`.
+- That script builds the release binary and installs the desktop entry, icon, and per-user service files.
+- Docs-only edits do not need an install.
+- Do not copy a binary into place by hand, uninstall, or restart the user session.
+- If the installer asks for administrator authentication for the existing search or portal registration, leave that prompt to the installer.
+- Report the installed binary path. An already running Filescope keeps the previous process until it is opened again.

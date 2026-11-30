@@ -1,0 +1,5 @@
+{
+  "org.gnome.Platform//50": "6d4b29aa8bb4f28b7476d67f9d1668d5d5a0409a1836d9f96381f6e0d4a1a0b8",
+  "org.gnome.Sdk//50": "eb50b0d668d379b1dbfc9acb153425b6100390a94368b0c395ddad3a7d0f64a6",
+  "org.freedesktop.Sdk.Extension.rust-stable//25.08": "09784a9989ae5a7fda6a2280033ca9aa32aac6907961da8b18be4590dd261507"
+}

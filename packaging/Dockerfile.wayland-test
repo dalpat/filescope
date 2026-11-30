@@ -1,0 +1,2 @@
+FROM filescope-builder-debian13:local
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends weston && rm -rf /var/lib/apt/lists/*

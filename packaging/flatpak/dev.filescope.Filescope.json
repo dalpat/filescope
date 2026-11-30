@@ -1,0 +1,83 @@
+{
+  "app-id": "dev.filescope.Filescope",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "50",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
+  "command": "filescope",
+  "finish-args": [
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--share=ipc",
+    "--device=dri",
+    "--share=network",
+    "--filesystem=home",
+    "--filesystem=/media",
+    "--filesystem=/run/media",
+    "--filesystem=xdg-data/Trash:create"
+  ],
+  "build-options": {
+    "no-debuginfo": true,
+    "append-path": "/usr/lib/sdk/rust-stable/bin",
+    "env": {
+      "CARGO_HOME": "/run/build/filescope/cargo",
+      "FILESCOPE_DISTRIBUTION": "flatpak",
+      "CARGO_BUILD_JOBS": "2"
+    }
+  },
+  "cleanup": [
+    "/include",
+    "/lib/pkgconfig",
+    "/share/gir-1.0",
+    "/share/gtk-doc"
+  ],
+  "modules": [
+    {
+      "name": "vte",
+      "buildsystem": "meson",
+      "config-opts": [
+        "-Dgtk3=false",
+        "-Dgtk4=true",
+        "-Dgir=false",
+        "-Dvapi=false",
+        "-Ddocs=false",
+        "-Dapp=false",
+        "-Dglade=false",
+        "-D_systemd=false"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://download.gnome.org/sources/vte/0.84/vte-0.84.0.tar.xz",
+          "sha256": "0414e31583836aeb7878da25f67c515f7e8879917ecc37c92e26b83e8d8fc3e3"
+        }
+      ],
+      "post-install": [
+        "install -Dm644 ../COPYING.LGPL3 /app/share/licenses/vte/COPYING.LGPL3",
+        "install -Dm644 ../COPYING.GPL3 /app/share/licenses/vte/COPYING.GPL3",
+        "install -Dm644 ../COPYING.README /app/share/licenses/vte/COPYING.README",
+        "install -Dm644 ../subprojects/fmt/LICENSE /app/share/licenses/vte/fmt.LICENSE",
+        "mkdir -p /app/share/licenses/vte/fast_float /app/share/licenses/vte/simdutf",
+        "cp ../subprojects/fast_float/LICENSE-* /app/share/licenses/vte/fast_float/",
+        "cp ../subprojects/simdutf/LICENSE-* /app/share/licenses/vte/simdutf/"
+      ]
+    },
+    {
+      "name": "filescope",
+      "buildsystem": "simple",
+      "sources": [
+        {
+          "type": "dir",
+          "path": "source"
+        }
+      ],
+      "build-commands": [
+        "cargo build --release --locked --offline",
+        "python3 packaging/stage.py --binary target/release/filescope --dest .flatpak-stage --channel flatpak",
+        "cp -a .flatpak-stage/app/. /app/"
+      ]
+    }
+  ]
+}
