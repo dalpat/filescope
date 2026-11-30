@@ -1124,9 +1124,11 @@ mod gtk_tests {
             }
             let open = |path| tab.terminal.open.borrow().as_ref().unwrap()(Ok(Target::Path(path)));
             open(root.join("one/.env"));
+            // Folder loading can finish before the deferred selection runs.
             wait_for(|| {
                 tab.dir_list.file().and_then(|f| f.path()) == Some(root.join("one"))
                     && !tab.dir_list.is_loading()
+                    && !window::commands::selected(&tab).is_empty()
             })
             .await;
             assert_eq!(
