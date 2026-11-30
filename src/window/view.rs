@@ -811,8 +811,10 @@ pub(super) fn grid_factory(tab: Option<&Rc<super::Tab>>, view: &gtk::GridView, z
             // each grid cell out to full width and collapses the grid to a single
             // column. WordChar lets it break mid-word, keeping cells narrow.
             .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .lines(2)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            // Pango applies the line cap per paragraph, including literal filename line breaks.
+            .single_line_mode(true)
+            .lines(3)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build();
         let (width, max) = grid_name_chars(size);
         label.set_width_chars(width);
@@ -917,6 +919,121 @@ fn rename_selection_region(name: &str, is_dir: bool) -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
+    fn assert_grid_layout(label: &gtk::Label, name: &str) {
+        use gtk::pango::ffi::PANGO_ANALYSIS_FLAG_IS_ELLIPSIS;
+
+        let layout = label.layout();
+        assert_eq!(label.label(), name, "the layout must keep the complete display text");
+        assert_eq!(layout.line_count(), 3, "the name should use all three lines");
+        assert!(layout.is_ellipsized());
+        let visible = |line: i32| {
+            layout.line_readonly(line).unwrap().runs().into_iter()
+                .map(|run| run.item())
+                .filter(|item| item.analysis().flags() & PANGO_ANALYSIS_FLAG_IS_ELLIPSIS as u8 == 0)
+                .map(|item| item.offset()..item.offset() + item.length())
+        };
+        assert!(visible(0).any(|run| run.start == 0), "the rendered name lost its prefix");
+        let suffix = visible(2).find(|run| run.end == name.len() as i32)
+            .expect("the rendered name lost its suffix");
+        if let Some(extension) = name.rfind('.') {
+            assert!(suffix.start <= extension as i32, "the rendered name lost its extension");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated graphical session"]
+    fn grid_name_labels_use_three_lines_and_preserve_suffix() {
+        use super::*;
+        gtk::init().unwrap();
+        let model = gio::ListStore::new::<gio::FileInfo>();
+        let items = [
+            (format!("{}final.ext", "very long file name ".repeat(8)), gio::FileType::Regular),
+            (format!("{}final-folder", "very long folder name ".repeat(8)), gio::FileType::Directory),
+            (format!("{}final.ext", "very\nlong\nfile\nname\n".repeat(8)), gio::FileType::Regular),
+            ("a.txt".into(), gio::FileType::Regular),
+        ];
+        for (name, kind) in &items {
+            let info = gio::FileInfo::new();
+            info.set_display_name(name);
+            info.set_name(name);
+            info.set_file_type(*kind);
+            info.set_icon(&gio::ThemedIcon::new("text-x-generic"));
+            info.set_is_hidden(false);
+            model.append(&info);
+        }
+        let selection = gtk::MultiSelection::new(Some(model));
+        let grid = gtk::GridView::builder().model(&selection).build();
+        grid.set_factory(Some(&grid_factory(None, &grid, &Rc::new(Cell::new(80)))));
+        let window = gtk::Window::builder().default_width(480).default_height(320).child(&grid).build();
+        window.present();
+        window.allocate(480, 320, -1, None);
+        for (position, (name, _)) in items.iter().enumerate() {
+            let cell = cell_at_position(grid.upcast_ref(), position as u32).unwrap();
+            let label = find_name_stack(&cell).unwrap().child_by_name("view").and_downcast::<gtk::Label>().unwrap();
+            assert_eq!(cell.tooltip_text().as_deref(), Some(name.as_str()));
+            assert!(label.height() >= label.layout().pixel_size().1, "the allocated label clips its text");
+            if name == "a.txt" {
+                assert!(!label.layout().is_ellipsized());
+                assert_eq!(label.layout().line_count(), 1);
+            } else {
+                assert_grid_layout(&label, name);
+            }
+        }
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+    fn grid_name_label_width_stays_bounded_and_preserves_full_name() {
+        use super::*;
+        use super::super as window;
+        assert!(std::env::var_os("XDG_CONFIG_HOME").is_some());
+        adw::init().unwrap();
+        let application = adw::Application::builder().application_id("dev.filescope.GridNamesTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        application.register(gio::Cancellable::NONE).unwrap();
+        let root = std::env::temp_dir().join(format!("filescope-grid-names-{}", std::process::id()));
+        let name = format!("{}résumé.pdf", "élong".repeat(30));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(&name), "fixture").unwrap();
+        glib::MainContext::default().block_on(async {
+            window::open_files(&application, &[gio::File::for_path(&root)]);
+            let app = window::app_state(&application).unwrap();
+            gtk::prelude::WidgetExt::activate_action(&app.window, "win.view-mode", Some(&"grid".to_variant())).unwrap();
+            let tab = window::navigation::active_tab(&app);
+            for _ in 0..200 {
+                if tab.selection.n_items() == 1 && tab.grid_view.is_mapped() { break; }
+                glib::timeout_future(std::time::Duration::from_millis(10)).await;
+            }
+            for (zoom, width) in [(48, 760), (160, 600)] {
+                window::zoom(&app, zoom - app.zoom.get());
+                for _ in 0..3 {
+                    // Private Broadway sessions may defer widget allocation without a client.
+                    glib::timeout_future(std::time::Duration::from_millis(20)).await;
+                    app.window.queue_allocate();
+                    app.window.allocate(width, 600, -1, None);
+                }
+                tab.grid_view.queue_allocate();
+                tab.grid_view.allocate(tab.grid_view.width(), tab.grid_view.height(), -1, None);
+                let cell = cell_at_position(tab.grid_view.upcast_ref(), 0).unwrap();
+                let label = find_name_stack(&cell).unwrap().child_by_name("view").and_downcast::<gtk::Label>().unwrap();
+                assert!((1..400).contains(&label.width()), "unbroken Unicode name grew a grid cell");
+                assert_eq!(cell.tooltip_text().as_deref(), Some(name.as_str()));
+                assert_grid_layout(&label, &name);
+                assert!(label.height() >= label.layout().pixel_size().1, "zoomed label clips its text");
+            }
+            let info = tab.selection.item(0).and_downcast::<gio::FileInfo>().unwrap();
+            assert_eq!(info.name(), PathBuf::from(&name));
+            tab.selection.select_item(0, true);
+            assert!(start_inline_rename(&app, &tab));
+            let cell = cell_at_position(tab.grid_view.upcast_ref(), 0).unwrap();
+            let entry = find_name_stack(&cell).unwrap().visible_child().and_downcast::<gtk::Entry>().unwrap();
+            assert_eq!(entry.text(), name);
+            app.window.close();
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     #[ignore = "requires an isolated graphical session"]
     fn zoom_refreshes_icon_resolution_and_cancels_small_row_thumbnails() {
