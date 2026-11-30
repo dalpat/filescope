@@ -1021,6 +1021,7 @@ fn about(app: &Rc<App>) {
         .version(env!("CARGO_PKG_VERSION"))
         .developer_name("filescope")
         .comments("A fast, nice-looking file manager for Linux.")
+        .website("https://github.com/dalpat/filescope")
         .build();
     dialog.present(Some(&app.window));
 }
@@ -1422,6 +1423,34 @@ pub(crate) fn permission_string(mode: u32) -> String {
 mod tests {
     use super::commands::parse_clipboard;
     use super::{ACCELS, GNOME_COPIED, URI_LIST};
+
+    #[test]
+    #[ignore = "requires an isolated graphical session and temporary XDG_CONFIG_HOME"]
+    fn about_dialog_exposes_filescope_repository() {
+        use super::*;
+
+        let config = glib::user_config_dir().join("filescope");
+        assert!(config.starts_with(std::env::temp_dir()));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings"), "automatic_updates=false\n").unwrap();
+        adw::init().unwrap();
+        let application = adw::Application::builder()
+            .application_id("dev.filescope.AboutTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        application.register(gio::Cancellable::NONE).unwrap();
+        open_files(&application, &[gio::File::for_path(&config)]);
+        let app = app_state(&application).unwrap();
+
+        app.window.lookup_action("about").unwrap().activate(None);
+        let dialog = app.window.visible_dialog().and_downcast::<adw::AboutDialog>().unwrap();
+        assert_eq!(dialog.application_name(), "filescope");
+        assert_eq!(dialog.version(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(dialog.website(), "https://github.com/dalpat/filescope");
+
+        dialog.close();
+        app.window.close();
+    }
 
     #[test]
     #[ignore = "requires isolated GTK and temporary XDG configuration/data directories"]
